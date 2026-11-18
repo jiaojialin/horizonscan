@@ -89,17 +89,14 @@ class CannotResume(ValueError):
 
 def resume_run(run_id: str, storage: Storage | None = None) -> Run:
     """Start a new run that resumes a failed one: the sources it already searched are not searched again."""
-    from .checkpoint import can_resume, resumed_by
+    from .checkpoint import why_not
     from .config import missing_required_keys
 
     storage = storage or get_storage()
     old = storage.get(Run, run_id)
-    if old is None:
-        raise CannotResume(f"There is no run {run_id}.")
-    if old.status != "failed":
-        raise CannotResume(f"Run {run_id} {old.status.replace('_', ' ')}; only a failed run can be resumed.")
-    if not can_resume(old, storage):
-        raise CannotResume(f"Run {run_id} was already resumed by run {resumed_by(run_id, storage).run_id}.")
+    why = why_not(old, storage, run_id)
+    if why:
+        raise CannotResume(why)
     if active_run(old.profile_id, storage):
         raise CannotResume(f"A run of {old.profile_id} is going now. Resume after it finishes.")
     if missing_required_keys():

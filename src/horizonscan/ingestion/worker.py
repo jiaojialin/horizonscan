@@ -17,7 +17,7 @@ from ..config import get_config, source_available
 from ..embeddings import Embedder, get_embedder
 from ..observability.alerts import alert
 from ..observability.trace import timed, trace
-from ..checkpoint import HOPS, Checkpoint
+from ..checkpoint import HOPS, Checkpoint, seeds_signature
 from ..schemas import Chunk, Item, Profile, ReviewCase, Run, SearchPlan
 from ..storage import Storage, get_storage
 from ..retrieval.store import VectorStore, get_store
@@ -114,16 +114,16 @@ class Worker:
         # Hops need the real Semantic Scholar client; injected offline clients (tests, replay) never reach it.
         if isinstance(s2, SemanticScholarClient) and "semantic_scholar" in profile.sources \
                 and len(papers) < int(get_config().ingestion["sparse_threshold"]) * 3:
-            saved = checkpoint.items_for(HOPS, plan) if checkpoint else None
-            # Hops depend on the papers found, so a saved result only counts if no paper source was searched again.
-            if saved is not None and not any(s for s in profile.sources if s not in result.reused_sources
-                                             and s in self.clients and result.item_counts.get(s)):
+            # Hops depend only on the seed papers: a saved result counts when the seeds are exactly the same.
+            seeds = seeds_signature(papers)
+            saved = checkpoint.items_for(HOPS, plan, sig=seeds) if checkpoint else None
+            if saved is not None:
                 hops, _, origin = saved
                 result.reused_sources[HOPS] = origin
             else:
                 hops = citation_hops(papers, ctx, s2)
                 if checkpoint:
-                    checkpoint.save_source(HOPS, plan, hops)
+                    checkpoint.save_source(HOPS, plan, hops, sig=seeds)
             result.item_counts["citation_hops"] = len(hops)
             trace(run.run_id, "citation_hops", "worker", detail=f"{len(hops)} items from citation hops")
             items.extend(hops)
@@ -137,14 +137,13 @@ class Worker:
         """Harvest and store. own_runs are the failed runs this one resumes: items they stored are kept."""
         result = IngestResult()
         harvested = self.harvest(profile, plan, run, window_start, window_end, result, checkpoint)
-        # Items whose held-back chunk the user approved since the last run join this run. They are saved in
-        # the checkpoint first, so a resumed run still has them after the shared list is cleared.
+        # Items whose held-back chunk the user approved since the last run join this run. With a checkpoint the
+        # shared list is only cleared when the run finishes (Pipeline.finish), so a failed run loses none.
         key = f"released:{profile.id}"
         released = list(self.storage.kv_get(key, []) or [])
         if checkpoint:
             if released:
                 checkpoint.save_released(released)
-                self.storage.kv_set(key, [])
             released = checkpoint.released
         result = self.process(harvested, profile, run, result, own_runs=own_runs)
         result.new_item_ids += [i for i in released if i not in result.new_item_ids]
@@ -158,6 +157,17 @@ class Worker:
         result = result or IngestResult()
         harvested = merge_by_id(harvested)
         own_runs = (own_runs or set()) | {run.run_id}
+        counted: dict[str, bool] = {}
+
+        def seen_before(prev_id: str) -> bool:
+            """An earlier run of this profile already used the item, unless that run failed (a failed run's
+            items were never delivered, so the next run uses them again)."""
+            if prev_id in own_runs:
+                return False
+            if prev_id not in counted:
+                prev = self.storage.get(Run, prev_id)
+                counted[prev_id] = prev is None or prev.status != "failed"
+            return counted[prev_id]
 
         # Duplicate removal by ID: items this profile has seen before add nothing.
         fresh: list[Item] = []
@@ -165,9 +175,9 @@ class Worker:
         for item in harvested:
             stored = self.storage.get(Item, item.item_id)
             if stored is not None:
-                # Seen by an earlier run of this profile: a duplicate. Stored by this run or a failed run it
-                # resumes: kept, with the chunks already stored (nothing is parsed or embedded again).
-                if profile.id in stored.profile_runs and stored.profile_runs[profile.id] not in own_runs:
+                # Used by an earlier run of this profile that did not fail: a duplicate. Stored by this run, a failed run it
+                # resumes or any failed run: kept, with the chunks already stored (nothing is embedded again).
+                if profile.id in stored.profile_runs and seen_before(stored.profile_runs[profile.id]):
                     result.duplicates += 1
                     continue
                 stored.profile_runs[profile.id] = run.run_id

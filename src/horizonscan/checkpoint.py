@@ -15,6 +15,7 @@ from .schemas import KV, Item, Run, SearchPlan
 from .storage import Storage, get_storage
 
 HOPS = "citation_hops"  # the one harvest step that is not a source; saved like one
+FINISHED = ("delivered", "held_for_review", "fallback", "no_new_findings")  # a run that counted
 
 
 def _key(run_id: str) -> str:
@@ -40,10 +41,13 @@ class Checkpoint:
 
     # ------------------------------------------------------------ reading
 
-    def items_for(self, source: str, plan: SearchPlan | None) -> tuple[list[Item], bool, str] | None:
-        """Saved items for a source, if the source's search has not changed since; else None."""
+    def items_for(self, source: str, plan: SearchPlan | None,
+                  sig: str | None = None) -> tuple[list[Item], bool, str] | None:
+        """Saved items for a source, if the source's search has not changed since; else None.
+
+        sig overrides the plan's signature (citation hops depend on the seed papers, not on the plan)."""
         saved = self.data["sources"].get(source)
-        if not saved or saved.get("sig") != signature(plan, source):
+        if not saved or saved.get("sig") != (sig if sig is not None else signature(plan, source)):
             return None
         items = [Item.model_validate(x) for x in saved["items"]]
         return items, bool(saved.get("expanded")), self.data["origin"].get(source, self.run_id)
@@ -55,9 +59,9 @@ class Checkpoint:
     # ------------------------------------------------------------ writing
 
     def save_source(self, source: str, plan: SearchPlan | None, items: list[Item], expanded: bool = False,
-                    origin: str | None = None) -> None:
+                    origin: str | None = None, sig: str | None = None) -> None:
         self.data["sources"][source] = {
-            "sig": signature(plan, source), "expanded": expanded,
+            "sig": sig if sig is not None else signature(plan, source), "expanded": expanded,
             "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "items": [i.model_dump(mode="json") for i in items]}
         self.data["origin"][source] = origin or self.run_id
@@ -98,11 +102,28 @@ def lineage(run: Run, storage: Storage | None = None) -> list[str]:
     return out
 
 
+def seeds_signature(papers: list[Item]) -> str:
+    """Citation hops depend only on which papers they start from."""
+    import hashlib
+
+    return "seeds:" + hashlib.sha1(",".join(sorted(p.item_id for p in papers)).encode()).hexdigest()[:16]
+
+
 def discard(run: Run, storage: Storage | None = None) -> None:
-    """A run that finished (not failed) needs no checkpoint, and neither do the runs it resumed."""
+    """A run that finished (not failed) needs no checkpoint, and neither do the runs it resumed or any older
+    failed run of the profile (a newer run counted, so those can no longer be resumed)."""
     storage = storage or get_storage()
-    for rid in lineage(run, storage):
+    older = [r.run_id for r in storage.find(Run, profile_id=run.profile_id)
+             if r.status == "failed" and r.started_at <= run.started_at]
+    for rid in set(lineage(run, storage)) | set(older):
         storage.delete(KV, _key(rid))
+
+
+def superseded(run: Run, storage: Storage | None = None) -> bool:
+    """A newer run of the profile finished. Resuming this one would search an older window again."""
+    storage = storage or get_storage()
+    return any(r.status in FINISHED and r.started_at > run.started_at
+               for r in storage.find(Run, profile_id=run.profile_id))
 
 
 def resumed_by(run_id: str, storage: Storage | None = None) -> Run | None:
@@ -114,5 +135,20 @@ def resumed_by(run_id: str, storage: Storage | None = None) -> Run | None:
 
 
 def can_resume(run: Run, storage: Storage | None = None) -> bool:
-    """Only a failed run that nobody has resumed yet."""
-    return run.status == "failed" and resumed_by(run.run_id, storage) is None
+    """Only a failed run that nobody has resumed yet, with no newer run of the profile finished since."""
+    return run.status == "failed" and resumed_by(run.run_id, storage) is None and not superseded(run, storage)
+
+
+def why_not(run: Run | None, storage: Storage | None = None, run_id: str = "") -> str | None:
+    """Why a run cannot be resumed, in plain words; None when it can."""
+    if run is None:
+        return f"There is no run {run_id}."
+    if run.status != "failed":
+        return f"Run {run.run_id} {run.status.replace('_', ' ')}; only a failed run can be resumed."
+    later = resumed_by(run.run_id, storage)
+    if later is not None:
+        return f"Run {run.run_id} was already resumed by run {later.run_id}."
+    if superseded(run, storage):
+        return (f"A newer run of {run.profile_id} has finished since run {run.run_id} failed, so its dates are "
+                "already covered. Start a new run instead.")
+    return None

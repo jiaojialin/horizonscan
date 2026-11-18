@@ -217,6 +217,8 @@ def resume_control(r: Run, storage=None, at: str = "table"):
     later = checkpoints.resumed_by(r.run_id, storage)
     if later is not None:
         return html.Span(f"resumed by {later.run_id}", className="muted")
+    if checkpoints.superseded(r, storage):
+        return None  # a newer run finished, so these dates are covered
     # "at" keeps the ids distinct: the last run's card and the table can both show the same failed run.
     return html.Button("Resume", id={"type": "resume-run", "run": r.run_id, "at": at}, className="btn small",
                        title=RESUME_HELP)

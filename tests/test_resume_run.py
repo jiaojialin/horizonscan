@@ -156,7 +156,8 @@ def test_resume_run_guards_and_starts_a_worker(setup, monkeypatch):
 
 def test_runs_page_offers_resume_only_for_failed_runs(setup):
     st = get_storage()
-    failed, ok = Run(profile_id=setup.id, status="failed"), Run(profile_id=setup.id, status="delivered")
+    ok = Run(profile_id=setup.id, status="delivered")  # older than the failed run
+    failed = Run(profile_id=setup.id, status="failed")
     st.put(failed)
     st.put(ok)
     assert "resume-run" in str(runs_page.resume_control(failed, st))
@@ -176,3 +177,83 @@ def test_profiles_step_3_offers_to_resume_the_failed_last_run(setup):
     assert "Resume the failed run" in page and "429 RESOURCE_EXHAUSTED" in page
     st.put(Run(profile_id=setup.id, status="delivered"))  # a later run went through: nothing to offer
     assert "Resume the failed run" not in str(profiles_page.schedule_view(setup, "approved"))
+
+
+# ---------------------------------------------------------------- review round 1 (PR #6)
+
+
+def test_run_now_after_a_failure_still_uses_the_failed_runs_items_and_approvals(setup, monkeypatch):
+    """Starting over instead of resuming must not drop the failed run's items as duplicates, nor lose
+    held-back chunks the user approved."""
+    st = get_storage()
+    st.kv_set(f"released:{setup.id}", ["arxiv:approved-1"])
+    _fail_cluster_once(monkeypatch)
+    first = _pipe(clients()).run(setup)
+    assert first.status == "failed"
+    assert st.kv_get(f"released:{setup.id}") == ["arxiv:approved-1"]  # not cleared by a failed run
+
+    fresh = _pipe(clients()).run(setup)  # Run now, not Resume
+    assert fresh.resumed_from is None
+    assert fresh.status in ("delivered", "held_for_review")  # not "no new findings"
+    assert all(i.profile_runs[setup.id] == fresh.run_id for i in st.all(Item))
+    assert st.kv_get(f"released:{setup.id}") == []  # used by a run that finished
+    # The next run after a finished one does treat them as seen.
+    again = _pipe(clients()).run(setup)
+    assert again.status == "no_new_findings"
+
+
+def test_a_run_cannot_be_resumed_twice_even_from_the_command_line(setup, monkeypatch):
+    _fail_cluster_once(monkeypatch)
+    first = _pipe(clients()).run(setup)
+    _pipe(clients()).run(setup, resume_from=first.run_id)
+    with pytest.raises(ValueError, match="already resumed"):
+        _pipe(clients()).run(setup, resume_from=first.run_id)
+
+
+def test_citation_hops_are_reused_only_for_the_same_seed_papers():
+    from horizonscan.checkpoint import HOPS, Checkpoint, seeds_signature
+    from horizonscan.schemas import Item as It
+
+    def paper(i):
+        return It(item_id=f"arxiv:{i}", source="arxiv", source_type="paper", url="u", title="t")
+
+    cp = Checkpoint("run_x")
+    cp.save_source(HOPS, None, [paper(9)], sig=seeds_signature([paper(1), paper(2)]))
+    assert cp.items_for(HOPS, None, sig=seeds_signature([paper(2), paper(1)])) is not None  # order does not matter
+    assert cp.items_for(HOPS, None, sig=seeds_signature([paper(1)])) is None
+    assert cp.items_for(HOPS, None, sig=seeds_signature([])) is None
+
+
+def test_an_older_failed_run_is_not_resumable_once_a_newer_run_finished(setup, monkeypatch):
+    from datetime import timedelta
+
+    started = []
+    monkeypatch.setattr(runner.subprocess, "Popen", lambda args, **kw: started.append(args))
+    st = get_storage()
+    old = Run(profile_id=setup.id, status="failed")
+    st.put(old)
+    newer = Run(profile_id=setup.id, status="delivered", started_at=old.started_at + timedelta(hours=1),
+                window_start=old.started_at, window_end=old.started_at + timedelta(hours=1))
+    st.put(newer)
+    assert not checkpoints.can_resume(old)
+    assert runs_page.resume_control(old, st) is None
+    with pytest.raises(runner.CannotResume, match="newer run"):
+        runner.resume_run(old.run_id)
+    with pytest.raises(ValueError, match="newer run"):
+        _pipe(clients()).run(setup, resume_from=old.run_id)
+    assert not started
+
+
+def test_the_next_window_starts_at_the_latest_window_end(setup):
+    from datetime import timedelta
+
+    st = get_storage()
+    base = Run(profile_id=setup.id, status="delivered")
+    t = base.started_at
+    # A resumed run started last but covers older dates; the window must not move backwards.
+    st.put(Run(profile_id=setup.id, status="delivered", started_at=t, window_start=t - timedelta(days=2),
+               window_end=t))
+    st.put(Run(profile_id=setup.id, status="delivered", started_at=t + timedelta(hours=2),
+               window_start=t - timedelta(days=9), window_end=t - timedelta(days=7), resumed_from="run_old"))
+    start, _ = _pipe(clients()).window_for(setup, t + timedelta(hours=3))
+    assert start == t
