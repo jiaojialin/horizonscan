@@ -5,13 +5,14 @@ profile makes a second start wait until the first finishes.
 """
 from __future__ import annotations
 
-import fcntl
 import os
 import subprocess
 import sys
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Iterator
+
+from filelock import FileLock, Timeout
 
 from .config import ROOT, data_dir, get_config
 from .schemas import Run
@@ -26,23 +27,20 @@ def lock_path(profile_id: str):
 
 @contextmanager
 def profile_lock(profile_id: str) -> Iterator[None]:
-    with open(lock_path(profile_id), "w") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)  # blocks while another run of this profile holds it
-        try:
-            yield
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+    """Blocks while another run of this profile holds the lock (works on macOS, Linux and Windows)."""
+    with FileLock(str(lock_path(profile_id))):
+        yield
 
 
 def lock_free(profile_id: str) -> bool:
     """True when no worker process holds this profile's lock."""
-    with open(lock_path(profile_id), "w") as fh:
-        try:
-            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return False
-        fcntl.flock(fh, fcntl.LOCK_UN)
-        return True
+    lock = FileLock(str(lock_path(profile_id)))
+    try:
+        lock.acquire(timeout=0)
+    except Timeout:
+        return False
+    lock.release()
+    return True
 
 
 def active_run(profile_id: str, storage: Storage | None = None) -> Run | None:
@@ -76,4 +74,5 @@ def start_run(profile_id: str, mode: str = "full", storage: Storage | None = Non
         cwd=str(ROOT), stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
         env={**os.environ, "PYTHONUNBUFFERED": "1"},
     )
+    log.close()  # the child keeps its own handle
     return run

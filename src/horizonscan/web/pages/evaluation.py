@@ -11,7 +11,7 @@ from dash import ALL, Input, Output, ctx, dcc, html, no_update
 from ...config import ROOT, data_dir, missing_required_keys
 
 LOG = "eval.log"
-PID = "eval.pid"
+_proc: subprocess.Popen | None = None  # the evaluation process this web app started
 
 
 def _paths():
@@ -21,14 +21,7 @@ def _paths():
 
 
 def _running() -> bool:
-    pid_file = data_dir() / PID
-    if not pid_file.exists():
-        return False
-    try:
-        os.kill(int(pid_file.read_text()), 0)
-        return True
-    except (OSError, ValueError):
-        return False
+    return _proc is not None and _proc.poll() is None
 
 
 def _start(replay: bool) -> str:
@@ -38,11 +31,12 @@ def _start(replay: bool) -> str:
         return f"Set these keys on the Setup page first: {', '.join(missing_required_keys())}."
     if replay and not (_paths()["snapshot"] / "manifest.json").exists():
         return "There is no recorded evaluation to replay yet. Run the evaluation once with keys."
+    global _proc
     log = open(data_dir() / LOG, "w")
     args = [sys.executable, "-m", "horizonscan.cli", "eval", "--faults"] + (["--replay"] if replay else [])
-    proc = subprocess.Popen(args, cwd=str(ROOT), stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
-                            env={**os.environ, "PYTHONUNBUFFERED": "1"})
-    (data_dir() / PID).write_text(str(proc.pid))
+    _proc = subprocess.Popen(args, cwd=str(ROOT), stdout=log, stderr=subprocess.STDOUT,
+                             env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    log.close()  # the child keeps its own handle
     return ("Replay started: it reruns the recorded evaluation from the snapshot." if replay else
             "Evaluation started. It harvests the four topics once, then runs A, B and C and the fault tests. "
             "This takes a while.")
