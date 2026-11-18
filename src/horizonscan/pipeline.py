@@ -22,7 +22,7 @@ from langchain_core.runnables import RunnableLambda
 
 from .analysis.clustering import cluster
 from .config import get_config, redact
-from .embeddings import Embedder, get_embedder
+from .embeddings import Embedder, EmbeddingQuotaError, get_embedder
 from .feedback.preferences import apply_pending
 from .guardrails import fallback as fallback_mod
 from .guardrails.input_checks import InputCheckError, check_keys, check_plan, check_profile
@@ -276,6 +276,10 @@ class Pipeline:
             st.status = "failed"
             run.error = str(exc)
             alert(run.run_id, exc.kind, str(exc), self.storage)
+        except EmbeddingQuotaError as exc:  # a used-up Gemini quota: say so plainly, no traceback
+            st.status = "failed"
+            run.error = redact(str(exc))[:1000]
+            alert(run.run_id, "run_failed", f"stage {run.stage}: {run.error}", self.storage)
         except Exception as exc:  # noqa: BLE001 - a failed run is reported, not raised
             st.status = "failed"
             run.error = redact(f"{type(exc).__name__}: {exc}")[:1000]

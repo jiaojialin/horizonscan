@@ -31,6 +31,49 @@ def normalise(vectors: np.ndarray) -> np.ndarray:
     return vectors / norms
 
 
+class EmbeddingQuotaError(RuntimeError):
+    """Gemini refused because a quota is used up for a long time (a daily or free-tier limit).
+
+    Retrying would only wait and fail again, so the run stops at once with a plain explanation.
+    """
+
+
+QUOTA_HELP = ("Check which Google project your Gemini key belongs to at https://aistudio.google.com/apikey and "
+              "link a billing account to that project (Set up billing), or paste a key from a project that "
+              "already has billing. Usage and limits per project: https://ai.dev/rate-limit")
+MAX_RETRY_WAIT = 120  # seconds; a 429 asking to wait longer than this is treated as a used-up quota
+
+
+def retry_delay_seconds(msg: str) -> float | None:
+    """The wait Gemini asks for in a 429 ("retryDelay': '38582s'"), or None."""
+    m = re.search(r"retryDelay['\"]?\s*:\s*['\"]?(\d+(?:\.\d+)?)s", msg)
+    return float(m.group(1)) if m else None
+
+
+def _human(seconds: float) -> str:
+    h, rem = divmod(int(seconds), 3600)
+    return f"{h} h {rem // 60} min" if h else f"{max(1, rem // 60)} min"
+
+
+def quota_error(msg: str) -> EmbeddingQuotaError | None:
+    """An EmbeddingQuotaError for a 429 that retrying cannot fix, else None (retry it)."""
+    if "429" not in msg and "RESOURCE_EXHAUSTED" not in msg:
+        return None
+    wait = retry_delay_seconds(msg)
+    daily = "PerDay" in msg or "per day" in msg.lower()
+    free = "free_tier" in msg.lower() or "FreeTier" in msg
+    if not (daily or free or (wait is not None and wait > MAX_RETRY_WAIT)):
+        return None
+    when = f" It resets in about {_human(wait)}." if wait else ""
+    if free:
+        text = ("Gemini's free-tier quota is used up (" + ("daily " if daily else "") + "embedding requests). "
+                "Google is counting this key against the free tier, so the Google project behind the key is not "
+                "on a paid plan, even if billing is set up somewhere else." + when + " " + QUOTA_HELP)
+    else:
+        text = "Gemini's embedding quota is used up for now." + when + " " + QUOTA_HELP
+    return EmbeddingQuotaError(text)
+
+
 class GeminiBackend:
     def __init__(self) -> None:
         from google import genai
@@ -56,8 +99,13 @@ class GeminiBackend:
                 return [list(e.values) for e in resp.embeddings]
             except Exception as exc:  # noqa: BLE001 - rate limits come back as generic errors
                 msg = str(exc)
+                used_up = quota_error(msg)
+                if used_up is not None:  # a daily or free-tier quota: waiting minutes will not help
+                    log.error("gemini quota used up: %s", redact(msg)[:300])
+                    raise used_up from None
                 if attempt < 4 and ("429" in msg or "RESOURCE_EXHAUSTED" in msg or "503" in msg):
-                    time.sleep(2 ** attempt * 3)
+                    asked = retry_delay_seconds(msg)
+                    time.sleep(asked if asked is not None else 2 ** attempt * 3)
                     continue
                 raise RuntimeError(redact(msg)) from exc
         raise RuntimeError("embedding failed after retries")

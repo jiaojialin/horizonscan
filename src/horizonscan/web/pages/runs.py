@@ -95,7 +95,7 @@ def stage_timeline(run: Run, storage=None) -> list[dict]:
         elif running:
             node["state"] = "current"
         elif run.status == "failed":
-            node["state"], node["note"] = "failed", (run.error or "")[:200]
+            node["state"], node["note"] = "failed", (run.error or "")[:700]
         elif run.status in ENDED_EARLY and stage != "route":
             node["state"], node["note"] = "stopped", ENDED_EARLY[run.status]
         else:
