@@ -44,7 +44,8 @@ def profile_table():
         last = max(runs, key=lambda r: r.started_at) if runs else None
         ps = plan_status(p, st)
         nxt = next_due(p, st) if p.schedule_on else None
-        rows.append(html.Tr([
+        rows.append(html.Tr(id={"type": "profile-row", "id": p.id}, n_clicks=0, className="pick-row",
+                            title="Click to work on this profile below", children=[
             html.Td([html.B(p.name), html.Div(p.id, className="muted")]),
             html.Td(p.cadence.value), html.Td("on" if p.schedule_on else "off"),
             html.Td(ps, className=STATUS_CLASS.get(ps, "")),
@@ -714,6 +715,22 @@ def register(app):
                 not has_plan, "Make a new plan" if has_plan else "Make a plan", schedule_view(p, ps),
                 "Turn schedule off" if p.schedule_on else "Turn schedule on", ps != "approved", ps != "approved",
                 digest_view(p))
+
+    @app.callback(Output("pick-profile", "value", allow_duplicate=True),
+                  Input({"type": "profile-row", "id": ALL}, "n_clicks"), prevent_initial_call=True)
+    def pick_from_table(_clicks):
+        """A click on a row of Your profiles picks that profile for the panels below."""
+        trig = ctx.triggered_id
+        # Redrawing the table adds rows with n_clicks=0, which also fires this; only a real click counts.
+        if not isinstance(trig, dict) or not ctx.triggered[0]["value"]:
+            return no_update
+        return trig["id"]
+
+    @app.callback(Output({"type": "profile-row", "id": ALL}, "className"),
+                  Input("pick-profile", "value"), Input("profile-table", "children"),
+                  State({"type": "profile-row", "id": ALL}, "id"))
+    def mark_picked_row(pid, _table, row_ids):
+        return ["pick-row selected" if r["id"] == pid else "pick-row" for r in row_ids]
 
     @app.callback(Output("step", "data"), [Input(f"wf-{i}", "n_clicks") for i in range(len(STEPS))],
                   Input("pick-profile", "value"), prevent_initial_call=True)
