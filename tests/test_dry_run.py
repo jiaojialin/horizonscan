@@ -262,3 +262,43 @@ def test_switching_back_to_a_running_dry_run_resumes_polling(keys):
         assert cb["callback"].__wrapped__(p.id)[2] is True
     finally:
         dr._runs.pop(p.id, None)
+
+
+def test_library_sources_also_show_what_was_sent(keys, monkeypatch):
+    """OpenReview (openreview-py) and Arena (datasets) bypass http.get, so they log their requests themselves."""
+    import sys
+    import types
+
+    from horizonscan.ingestion.leaderboards import ArenaClient
+    from horizonscan.ingestion.sources import OpenReviewClient
+    from horizonscan.web.pages.profiles import dry_view
+
+    class FakeOR:
+        def __init__(self, baseurl):
+            pass
+
+        def search_notes(self, **kw):
+            return []
+
+    monkeypatch.setitem(sys.modules, "openreview", types.SimpleNamespace(api=types.SimpleNamespace(OpenReviewClient=FakeOR)))
+    monkeypatch.setitem(sys.modules, "datasets", types.SimpleNamespace(load_dataset=lambda *a, **k: []))
+    p = make_profile(sources=["openreview", "arena"])
+    report = dr.dry_run(p, make_plan(p, use_llm=False), clients={"openreview": OpenReviewClient(), "arena": ArenaClient()},
+                        embedder=Embedder(mode="fake", backend=hashing_embed))
+    by = {c.source: c for c in report.sources}
+    assert by["openreview"].status == "empty"
+    assert by["openreview"].requests[0]["url"] == "https://api2.openreview.net/notes/search"
+    assert by["openreview"].requests[0]["params"]["term"] == make_plan(p, use_llm=False).query_for("openreview").terms[0]
+    assert by["arena"].requests and by["arena"].requests[0]["kind"] == "dataset"
+    page = str(dry_view(report))
+    assert "notes/search?term=" in page and "dataset https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset" in page
+
+
+def test_reused_result_without_requests_says_so(keys):
+    from horizonscan.web.pages.profiles import dry_view
+
+    p = make_profile(sources=["arxiv"])
+    old = dr.DryRun(p.id, *dr.run_window(p)[:2], True,
+                    [dr.SourceCheck("arxiv", status="empty", reused=True, checked_at="2026-11-18T10:00:00+00:00")],
+                    status="done")
+    assert "not recorded for this earlier result" in str(dry_view(old))

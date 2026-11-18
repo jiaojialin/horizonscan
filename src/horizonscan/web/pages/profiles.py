@@ -212,6 +212,14 @@ def approve_with_edits(pid: str, queries, feeds):
     return True, html.Div([html.Span(msg, className="ok"), *[html.Div(n, className="warn") for n in notes]]), notes
 
 
+# Why a source can find nothing even with good terms.
+EMPTY_HINT = {
+    "openreview": "OpenReview's guest search ranks by relevance across all years and returns the top 100, so for "
+                  "a popular term they are often older than the window. More specific terms (a method or "
+                  "benchmark name) help more than broader ones.",
+    "anthropic": "No new posts on anthropic.com in the window matched the terms.",
+}
+
 DRY_STATUS = {"waiting": ("waiting", "muted"), "running": ("searching…", "warn"), "ok": ("ok", "ok"),
               "empty": ("found nothing", "warn"), "failed": ("failed", "bad"), "skipped": ("skipped", "warn")}
 
@@ -226,6 +234,8 @@ def _links(items: list[dict], with_sim: bool = False):
 def _request_line(r: dict) -> str:
     if r.get("kind") == "page":
         return f"page {r['url']}"
+    if r.get("kind") == "dataset":
+        return f"dataset {r['url']} ({', '.join(f'{k}={v}' for k, v in (r.get('params') or {}).items())})"
     params = "&".join(f"{k}={v}" for k, v in (r.get("params") or {}).items())
     line = f"{r['url']}" + (f"?{params}" if params else "")
     return line if len(line) <= 300 else line[:297] + "…"
@@ -241,6 +251,10 @@ def _sent_cell(c):
     if c.qualifiers:
         parts.append(html.Div("; ".join(f"{k}={v}" for k, v in c.qualifiers.items()), className="hint"))
     parts.append(html.A("Edit terms", href=f"#plan-row-{c.source}", className="hint"))
+    if not c.requests and c.status not in ("waiting", "running", "skipped"):
+        parts.append(html.Div("What was sent was not recorded for this earlier result; click Dry run all to "
+                              "see it." if c.reused else "No requests were recorded for this source.",
+                              className="hint"))
     if c.requests:
         shown = c.requests[:25]
         more = len(c.requests) - len(shown)
@@ -290,7 +304,8 @@ def dry_view(d):
             when = f"now, {c.seconds}s"
         result = [html.Span(label, className=cls)]
         if c.status == "empty":
-            result.append(html.Div("No items in the window: try broader or different terms.", className="hint"))
+            result.append(html.Div(EMPTY_HINT.get(c.source, "No items in the window: try broader or different "
+                                                            "terms."), className="hint"))
         elif c.error:
             result.append(html.Div(c.error, className="hint"))
         if c.expanded:

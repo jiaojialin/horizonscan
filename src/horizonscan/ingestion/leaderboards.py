@@ -12,7 +12,7 @@ from typing import Any
 
 from ..config import get_config, get_secret
 from ..schemas import Item
-from .http import SourceError, get_json
+from .http import SourceError, get_json, log_request
 from .sources import HarvestContext, SourceClient, parse_dt
 
 log = logging.getLogger("horizonscan.leaderboards")
@@ -85,6 +85,9 @@ class ArenaClient(SourceClient):
         from datasets import load_dataset
 
         token = get_secret("HF_TOKEN")
+        # The datasets library downloads it itself, so it is logged here for dry runs (never the token).
+        log_request(f"https://huggingface.co/datasets/{self.DATASET}", {"config": config, "split": split},
+                    kind="dataset")
         try:
             ds = load_dataset(self.DATASET, config, split=split, token=token)
         except Exception as exc:  # noqa: BLE001 - datasets raises many error types
