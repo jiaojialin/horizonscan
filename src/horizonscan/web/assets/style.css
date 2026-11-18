@@ -150,3 +150,5 @@ html body .dash-checklist label, html body .dash-radioitems label, html body lab
 .dry-requests { margin: 4px 0; padding-left: 16px; font-size: .74rem; max-height: 220px; overflow-y: auto; }
 .dry-requests code { word-break: break-all; white-space: normal; }
 .dry td { vertical-align: top; }
+.confirm { margin-top: 12px; border: 2px solid var(--accent); border-radius: 10px; padding: 12px 14px; background: var(--panel); }
+.confirm ul { margin: 6px 0 0 18px; padding: 0; }

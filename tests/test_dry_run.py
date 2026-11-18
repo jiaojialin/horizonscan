@@ -256,10 +256,11 @@ def test_switching_back_to_a_running_dry_run_resumes_polling(keys):
     p = make_profile(sources=["arxiv"])
     dr._runs[p.id] = dr.DryRun(p.id, *dr.run_window(p)[:2], True, [dr.SourceCheck("arxiv", status="running")])
     try:
-        view, flash, disabled = cb["callback"].__wrapped__(p.id)
-        assert disabled is False and "in progress" in str(view)
+        view, flash, disabled, refresh, confirm, pending = cb["callback"].__wrapped__(p.id)
+        assert disabled is False and "in progress" in str(view) and refresh == {}  # Refresh shown while running
         dr._runs[p.id].status = "done"
-        assert cb["callback"].__wrapped__(p.id)[2] is True
+        out = cb["callback"].__wrapped__(p.id)
+        assert out[2] is True and out[3] == {"display": "none"}
     finally:
         dr._runs.pop(p.id, None)
 
@@ -336,3 +337,54 @@ def test_searched_column_says_this_run_or_reused(keys):
     second = str(dry_view(dr.dry_run(p, plan, clients=clients(), embedder=fake)))
     assert "reused from " in second and "Click Dry run all to search it again" in second
     assert "polite waits between requests" in second  # the column header explains both
+
+
+def test_dry_run_asks_for_confirmation_first(keys):
+    """Dry run / Dry run all show what will be searched and reused, and start only on Start dry run."""
+    from horizonscan.web.pages.profiles import confirm_text
+
+    fake = Embedder(mode="fake", backend=hashing_embed)
+    p = make_profile(sources=["arxiv", "rss"])
+    plan = make_plan(p, use_llm=False)
+    text = str(confirm_text(p, plan, [], False))
+    assert "Start the dry run?" in text and "Will search: " in text and "arxiv, rss" in text
+    assert "Nothing real changes" in text and "RSS reads every feed" in text
+
+    dr.dry_run(p, plan, clients=clients(), embedder=fake)
+    again = str(confirm_text(p, plan, ["arxiv: 'language' is not a qualifier"], False))
+    assert "nothing (all results are reused)" in again and "Will reuse earlier results for: arxiv, rss" in again
+    assert "Not used: arxiv: 'language'" in again
+    everything = str(confirm_text(p, plan, [], True))
+    assert "Dry run all: search every source again?" in everything and "arxiv, rss" in everything
+
+
+def test_dry_run_buttons_only_open_the_confirmation(keys, monkeypatch):
+    from horizonscan.web.app import create_app
+
+    started = []
+    monkeypatch.setattr(dr, "start", lambda *a, **k: started.append(k) or dr.DryRun(
+        "x", *dr.run_window(make_profile(sources=["arxiv"]))[:2], True, [], status="done"))
+    app = create_app(start_scheduler=False)
+    ask = next(v for k, v in app.callback_map.items() if "dry-confirm-text.children" in k)["callback"].__wrapped__
+    go = next(v for k, v in app.callback_map.items() if k.startswith("..dry-view.children...dry-tick.disabled"))
+    p = make_profile(sources=["arxiv"])
+    plan = make_plan(p, use_llm=False)
+    edits = ([{"type": "plan-terms", "source": "arxiv"}], [", ".join(plan.query_for("arxiv").terms)],
+             [{"type": "plan-quals", "source": "arxiv"}], [""], [])
+
+    from dash._callback_context import context_value
+    from dash._utils import AttributeDict
+
+    def call(fn, trigger, *args):
+        token = context_value.set(AttributeDict(triggered_inputs=[{"prop_id": f"{trigger}.n_clicks", "value": 1}]))
+        try:
+            return fn(*args)
+        finally:
+            context_value.reset(token)
+
+    style, text, pending = call(ask, "dry-run-all", None, 1, None, p.id, *edits)
+    assert style == {} and pending == {"all": True} and "Dry run all" in str(text) and not started
+    style, _, pending = call(ask, "dry-confirm-cancel", None, 1, 1, p.id, *edits)
+    assert style == {"display": "none"} and pending is None and not started
+    call(go["callback"].__wrapped__, "dry-confirm-go", 1, {"all": True}, p.id, *edits)
+    assert started and started[0]["rerun_all"] is True

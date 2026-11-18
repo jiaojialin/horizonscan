@@ -9,7 +9,7 @@ from datetime import datetime
 import yaml
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
-from ...config import ALL_SOURCES, get_config, missing_required_keys
+from ...config import ALL_SOURCES, get_config, get_secret, missing_required_keys
 from ...profiles import list_profiles, load_profile, profile_check, profile_path, save_profile, set_schedule
 from ...retrieval.search_plan import (ALLOWED_QUALIFIERS, apply_edits, decide, edit_plan, format_qualifiers,
                                       latest_plan, make_plan, parse_qualifiers, plan_status, split_list)
@@ -313,6 +313,36 @@ def _topic_cell(c, gate: float):
     ])
 
 
+SLOW_SOURCES = {"rss": "RSS reads every feed and waits politely between pages on each site (often 2 minutes)",
+                "anthropic": "the Anthropic site is read page by page with polite waits (about a minute)",
+                "semantic_scholar": "Semantic Scholar is rate-limited (slow without a key)"}
+
+
+def confirm_text(p, plan, notes, rerun_all: bool):
+    """What a dry run is about to do, shown before it starts."""
+    from ... import dry_run as dr
+
+    checks = dr.plan_checks(p, plan, rerun_all)
+    search = [c.source for c in checks if not c.reused]
+    reuse = [c.source for c in checks if c.reused]
+    slow = [SLOW_SOURCES[s] for s in search if s in SLOW_SOURCES]
+    title = "Dry run all: search every source again?" if rerun_all else "Start the dry run?"
+    return html.Div([
+        html.B(title),
+        html.Ul([
+            html.Li(["Will search: ", html.B(", ".join(search) if search else "nothing (all results are reused)")]),
+            html.Li(f"Will reuse earlier results for: {', '.join(reuse)}") if reuse else None,
+            html.Li("Uses the plan exactly as shown below, including edits you have not approved yet."),
+            html.Li("Nothing real changes: a throwaway database, no Claude calls, no digest, no email. It only "
+                    "reads the sources" + (" (and uses Gemini for the on-topic estimate, a few cents at most)."
+                                           if get_secret("GEMINI_API_KEY") else ".")),
+            html.Li("Takes a few seconds to a few minutes: " + "; ".join(slow) + ".") if slow else
+            html.Li("Usually takes under a minute.") if search else None,
+            *[html.Li(f"Not used: {n}", className="warn") for n in notes],
+        ]),
+    ])
+
+
 def dry_view(d):
     """A dry run's report: per source what the plan found, what a real run would need, what it would do next."""
     if d is None:
@@ -564,6 +594,15 @@ def layout(_search: str = ""):
                     html.Button("Approve plan", id="approve-plan", className="btn primary"),
                     html.Button("Discard edits", id="discard-edits", className="btn")]),
                 dcc.Interval(id="dry-tick", interval=1000, disabled=True),
+                dcc.Store(id="dry-pending", data=None),  # {"all": bool} while the confirmation is shown
+                html.Div(id="dry-confirm", className="confirm", style={"display": "none"}, children=[
+                    html.Div(id="dry-confirm-text"),
+                    html.Div(className="row", style={"marginTop": "10px"}, children=[
+                        html.Button("Start dry run", id="dry-confirm-go", className="btn primary"),
+                        html.Button("Cancel", id="dry-confirm-cancel", className="btn")])]),
+                html.Div(className="row", style={"marginTop": "8px"}, children=[
+                    html.Button("Refresh", id="dry-refresh", className="btn small", style={"display": "none"},
+                                title="Show the latest progress now (it also updates by itself every second)")]),
                 html.Div(id="dry-view"),
                 html.Div(id="plan-view", style={"marginTop": "10px"}),
             ]),
@@ -715,49 +754,83 @@ def register(app):
         except (FileNotFoundError, ValueError, KeyError) as exc:
             return html.Span(str(exc), className="bad"), no_update, no_update, no_update
 
-    @app.callback(Output("dry-view", "children"), Output("dry-tick", "disabled"),
-                  Input("dry-run", "n_clicks"), Input("dry-run-all", "n_clicks"), State("pick-profile", "value"),
-                  *plan_edits, prevent_initial_call=True)
-    def start_dry_run(n, n_all, pid, t_ids, t_vals, q_ids, q_vals, f_vals):
-        """Dry run the plan as shown in the boxes, edits included, without saving them."""
-        from ... import dry_run as dr
-
-        if not (n or n_all) or not pid:
-            return no_update, no_update
+    def _trial_plan(pid, t_ids, t_vals, q_ids, q_vals, f_vals):
+        """The plan as shown in the boxes, edits included, not saved. Returns (profile, plan, notes) or an error."""
         p = load_profile(pid)
         plan = latest_plan(pid)
         if plan is None or plan.fingerprint != p.fingerprint:
-            return html.Span("Make a plan first.", className="warn"), True
+            return None, None, None, "Make a plan first."
         trial = plan.model_copy(deep=True)
         queries, feeds = collect_edits(t_ids, t_vals, q_ids, q_vals, f_vals)
         try:
             notes = apply_edits(trial, p, queries, feeds)
         except ValueError as exc:
-            return html.Span(f"Cannot dry run: {exc}", className="bad"), True
-        progress = dr.start(p, trial, warnings=notes, rerun_all=ctx.triggered_id == "dry-run-all")
-        return dry_view(progress), progress.status != "running"
+            return None, None, None, f"Cannot dry run: {exc}"
+        return p, trial, notes, None
+
+    @app.callback(Output("dry-confirm", "style"), Output("dry-confirm-text", "children"),
+                  Output("dry-pending", "data"),
+                  Input("dry-run", "n_clicks"), Input("dry-run-all", "n_clicks"), Input("dry-confirm-cancel", "n_clicks"),
+                  State("pick-profile", "value"), *plan_edits, prevent_initial_call=True)
+    def ask_dry_run(n, n_all, _cancel, pid, *edits):
+        """Dry run and Dry run all first show what will happen and ask to confirm."""
+        hidden = {"display": "none"}
+        trig = ctx.triggered_id
+        if trig == "dry-confirm-cancel" or not pid or not ctx.triggered[0]["value"]:
+            return hidden, None, None
+        p, trial, notes, error = _trial_plan(pid, *edits)
+        if error:
+            return {}, html.Span(error, className="warn"), None
+        rerun_all = trig == "dry-run-all"
+        return {}, confirm_text(p, trial, notes, rerun_all), {"all": rerun_all}
+
+    @app.callback(Output("dry-view", "children"), Output("dry-tick", "disabled"),
+                  Output("dry-confirm", "style", allow_duplicate=True), Output("dry-pending", "data", allow_duplicate=True),
+                  Output("dry-refresh", "style"),
+                  Input("dry-confirm-go", "n_clicks"), State("dry-pending", "data"), State("pick-profile", "value"),
+                  *plan_edits, prevent_initial_call=True)
+    def start_dry_run(n, pending, pid, *edits):
+        """Start the confirmed dry run, with the plan as shown in the boxes (edits included, not saved)."""
+        from ... import dry_run as dr
+
+        hidden = {"display": "none"}
+        if not n or not pid or pending is None:
+            return no_update, no_update, hidden, None, no_update
+        p, trial, notes, error = _trial_plan(pid, *edits)
+        if error:
+            return html.Span(error, className="warn"), True, hidden, None, hidden
+        progress = dr.start(p, trial, warnings=notes, rerun_all=bool(pending.get("all")))
+        running = progress.status == "running"
+        return dry_view(progress), not running, hidden, None, ({} if running else hidden)
 
     @app.callback(Output("dry-view", "children", allow_duplicate=True),
                   Output("dry-tick", "disabled", allow_duplicate=True),
-                  Input("dry-tick", "n_intervals"), State("pick-profile", "value"), prevent_initial_call=True)
-    def poll_dry_run(_n, pid):
+                  Output("dry-refresh", "style", allow_duplicate=True),
+                  Input("dry-tick", "n_intervals"), Input("dry-refresh", "n_clicks"), State("pick-profile", "value"),
+                  prevent_initial_call=True)
+    def poll_dry_run(_n, _refresh, pid):
+        """Every second while a dry run is going, or on Refresh: show its latest progress."""
         from ... import dry_run as dr
 
         d = dr.latest(pid) if pid else None
         if d is None:
-            return no_update, True
-        return dry_view(d), d.status != "running"
+            return no_update, True, {"display": "none"}
+        running = d.status == "running"
+        return dry_view(d), not running, ({} if running else {"display": "none"})
 
     @app.callback(Output("dry-view", "children", allow_duplicate=True),
                   Output("plan-result", "children", allow_duplicate=True),
-                  Output("dry-tick", "disabled", allow_duplicate=True), Input("pick-profile", "value"),
-                  prevent_initial_call=True)
+                  Output("dry-tick", "disabled", allow_duplicate=True),
+                  Output("dry-refresh", "style", allow_duplicate=True),
+                  Output("dry-confirm", "style", allow_duplicate=True), Output("dry-pending", "data", allow_duplicate=True),
+                  Input("pick-profile", "value"), prevent_initial_call=True)
     def clear_dry_run(pid):
         """Show the picked profile's dry run; keep polling if it is still going (e.g. after switching back)."""
         from ... import dry_run as dr
 
         d = dr.latest(pid) if pid else None
-        return dry_view(d), None, not (d is not None and d.status == "running")
+        running = d is not None and d.status == "running"
+        return dry_view(d), None, not running, ({} if running else {"display": "none"}), {"display": "none"}, None
 
     @app.callback(Output("action-result", "children"), Output("tick", "data", allow_duplicate=True),
                   Output("profile-table", "children", allow_duplicate=True),
