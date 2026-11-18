@@ -1,0 +1,154 @@
+# HorizonScan configuration.
+# Every threshold, budget and model name lives here (plan section 4, "Fixed parameters").
+# Code reads these values through horizonscan.config; there are no magic numbers in code.
+
+models:
+  thought_generator: claude-opus-5-5
+  critic: claude-opus-5-5
+  retrieval_planner: claude-sonnet-5-5
+  profile_assistant: claude-sonnet-5-5
+  cluster_labeler: claude-haiku-5-5
+  baseline: claude-opus-5-5        # configurations A and B in the evaluation
+
+# Effort per role (output_config.effort). Opus 5.5 defaults to medium, so set it explicitly.
+effort:
+  thought_generator: high
+  critic: high
+  retrieval_planner: medium
+  profile_assistant: low
+  cluster_labeler: low
+  baseline: high
+
+llm:
+  max_tokens: 16000
+  max_tokens_short: 1024           # labels and small JSON answers
+  use_server_fallbacks: true        # server-side refusal fallback for Opus/Sonnet 5.5
+  timeout_seconds: 600
+  max_retries: 3
+
+embeddings:
+  model: gemini-embedding-001
+  dimensions: 1536
+  batch_size: 50
+
+chunking:
+  chunk_tokens: 500
+  overlap_tokens: 100
+  chars_per_token: 4               # character-based approximation of tokens
+
+store:
+  collection: horizonscan_chunks
+  distance: cosine
+
+retrieval:
+  themes_per_digest: 3
+  fetch_k: 20
+  k: 5
+  mmr_lambda: 0.7
+  relevance_gate: 0.72             # raw cosine similarity of a theme's top chunk
+  max_rephrases: 3
+  react_steps_per_theme: 5
+  max_chunks_per_item: 2           # per theme
+  section_boost: 1.15
+  boosted_sections: [abstract, results]
+  max_followups_per_run: 10
+
+tot:
+  branching: [3, 2, 1]             # outlines, mappings per outline, drafts per mapping
+  depth: 3
+  beam_width: 2
+  critic_threshold: 0.72
+  tie_margin: 0.03
+  max_backtracks: 1
+  llm_call_budget: 20              # synthesis stage, per digest
+  rubric:
+    factuality: 0.5
+    completeness: 0.3
+    logical_flow: 0.2
+
+run:
+  max_llm_calls: 60                # whole run; at the cap the run returns the fallback summary
+  planner_call_budget: 15
+  label_call_budget: 10
+  first_run_window_days: 30
+  schedule_check_minutes: 60
+  progress_poll_seconds: 3
+  fallback_top_items: 10
+
+clustering:
+  edge_threshold: 0.80
+  theme_match_threshold: 0.85
+  labelled_themes: 10
+  seed: 42
+  min_theme_size: 1
+
+dedup:
+  chunk_cosine_threshold: 0.95
+
+ingestion:
+  sparse_threshold: 5              # fewer items than this from a source triggers query expansion
+  max_items_per_source: 40
+  citation_hops: 1
+  max_hop_items: 20
+  youtube_searches_per_topic: 2
+  youtube_cache_hours: 24
+
+parsing:
+  max_html_papers_per_run: 20      # arXiv asks for 15 s between requests (robots.txt Crawl-delay)
+  max_docling_per_run: 5
+  max_text_chars: 120000
+
+polite_fetch:
+  user_agent: "HorizonScan/0.1 (research digest bot; +https://github.com/jiaojialin/horizonscan)"
+  min_delay_seconds: 2.0
+  max_pages_per_site: 50
+  timeout_seconds: 30
+
+feedback:
+  initial_weight: 1.0
+  step: 0.1
+  min_weight: 0.5
+  max_weight: 1.5
+  feed_removal_noise_flags: 3
+
+profile_assistant:
+  max_calls_per_draft: 10
+
+review:
+  near_threshold_margin: 0.03      # best branch within this of the Critic threshold is held
+
+holdback:
+  patterns:
+    - "ignore (all )?(previous|prior|above) instructions"
+    - "disregard (all )?(previous|prior|above)"
+    - "you are now"
+    - "system prompt"
+    - "(^|\\n)\\s*(assistant|system|user)\\s*:"
+    - "<\\|?(im_start|im_end|system)\\|?>"
+    - "do not tell the user"
+    - "as an ai (language )?model,? you must"
+  zero_width_chars: ["​", "‌", "‍", "⁠", "﻿"]
+  base64_min_length: 200
+
+web:
+  host: 127.0.0.1
+  port: 8050
+
+paths:
+  data_dir: data
+  profiles_dir: profiles
+  eval_dir: eval
+
+default_feeds:
+  arxiv_categories: [cs.AI, cs.CL, cs.LG, cs.MA]
+  arxiv_feed_template: "https://rss.arxiv.org/rss/{category}"
+  labs:
+    - https://openai.com/news/rss.xml
+    - https://deepmind.google/blog/rss.xml
+    - https://research.google/blog/rss/
+    - https://huggingface.co/blog/feed.xml
+    - https://mistral.ai/news/rss
+  news:
+    - https://techcrunch.com/category/artificial-intelligence/feed/
+    - https://www.theverge.com/rss/ai-artificial-intelligence/index.xml
+    - https://arstechnica.com/ai/feed/

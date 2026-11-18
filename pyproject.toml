@@ -1,0 +1,61 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "horizonscan"
+version = "0.1.0"
+description = "Autonomous research assistant agent for continuous horizon scanning"
+readme = "README.md"
+requires-python = ">=3.11,<3.14"
+license = { text = "MIT" }
+dependencies = [
+  # LLM and embeddings
+  "anthropic>=0.70",
+  "google-genai>=1.0",
+  # Agents and orchestration
+  "crewai>=0.100",
+  "langchain-core>=0.3",
+  "langchain-text-splitters>=0.3",
+  "mcp>=1.2",
+  # Storage
+  "chromadb>=0.5",
+  # Data and validation
+  "pydantic>=2.6",
+  "pyyaml>=6.0",
+  "python-dotenv>=1.0",
+  "numpy>=1.26",
+  "networkx>=3.2",
+  # Sources
+  "httpx>=0.27",
+  "feedparser>=6.0",
+  "beautifulsoup4>=4.12",
+  "lxml>=5.0",
+  "openreview-py>=1.40",
+  "huggingface_hub>=0.24",
+  "datasets>=2.20",
+  # Paper parsing fallback (pulls PyTorch, several GB)
+  "docling>=2.0",
+  # Web app and scheduler
+  "dash>=2.17",
+  "plotly>=5.20",
+  "apscheduler>=3.10,<4",
+  "jinja2>=3.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pre-commit>=3.7"]
+
+[project.scripts]
+horizonscan = "horizonscan.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+horizonscan = ["web/assets/*", "observability/templates/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning", "ignore::pytest.PytestRemovedIn10Warning"]
