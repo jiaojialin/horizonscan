@@ -8,7 +8,6 @@ version = "0.1.0"
 description = "Autonomous research assistant agent for continuous horizon scanning"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
-license = { text = "MIT" }
 dependencies = [
   # LLM and embeddings
   "anthropic>=0.70",

@@ -1,3 +1,203 @@
 # HorizonScan
 
-Autonomous research assistant agent for continuous horizon scanning (CMU Agentic AI capstone). Work in progress.
+**An autonomous research assistant for continuous horizon scanning.** HorizonScan watches a fast-moving
+technical topic on a schedule, harvests new papers, repos, model releases, lab announcements, news and
+leaderboard changes from eleven public sources, and writes a digest in which **every claim cites a source
+chunk**. When no draft passes its checks, it sends an unverified fallback summary or reports no new findings.
+It does not guess.
+
+It is built for researchers who track a topic (new foundation models, agent memory, benchmark leaders) and
+cannot keep up by hand. A stand-alone LLM cannot do this job: it has a training cutoff, it cannot poll
+sources or remember past runs, and it invents citations when asked about recent work.
+
+CMU Agentic AI course capstone, Research Assistant Agent track.
+
+![HorizonScan architecture](docs/architecture.png)
+
+## How it works
+
+HorizonScan is a sequential pipeline with two loops inside it: a retrieval retry loop and a Tree-of-Thought
+(ToT) beam search. A LangChain (LCEL) orchestrator runs the stages. Deterministic code does ingestion,
+control flow and the final checks; four LLM agents do the reasoning:
+
+| Agent | Model | Job |
+|---|---|---|
+| Retrieval Planner | Claude Sonnet 5.5 | Turns a topic profile into a search plan; ReAct loop that rephrases a theme's query (up to 3 times) when retrieval fails the relevance gate, and follows leads with capped follow-up tools |
+| Thought Generator | Claude Opus 5.5 (CrewAI) | Proposes 3 outlines, 2 evidence mappings per surviving outline, then a cited draft |
+| Critic | Claude Opus 5.5 (CrewAI) | Scores each branch (Factuality 0.5, Completeness 0.3, Logical flow 0.2), checks each claim against its cited chunk, prunes below 0.72 |
+| Profile assistant | Claude Sonnet 5.5 | In the web app only: drafts a topic profile from a plain-language description; never saves |
+
+Cluster labels use Claude Haiku 5.5. Embeddings use Google's `gemini-embedding-001` at 1536 dimensions
+(Anthropic has no embedding model).
+
+One run, step by step:
+
+1. **Plan the search.** For a new or changed profile, the Retrieval Planner maps the topic to terms and
+   qualifiers per source. You approve the plan once; it is stored with the profile's fingerprint.
+2. **Harvest.** The ingestion worker fetches items inside the time window from arXiv, Semantic Scholar,
+   GitHub, OpenReview, Hugging Face, the Arena leaderboard, Artificial Analysis, Hacker News, YouTube, RSS
+   feeds and the Anthropic sitemap. Sparse results trigger query expansion and citation hops. Papers are
+   linked to their repos, discussions and videos.
+3. **Parse and index.** arXiv HTML first, Docling on the PDF second, abstract only last; section tags;
+   duplicate removal by ID and cosine similarity; a deterministic hold-back check for text aimed at an AI;
+   500-token chunks with 100 overlap; one ChromaDB collection.
+4. **Cluster.** A similarity and link graph of the new items; Louvain communities become themes with size
+   and growth since the previous run.
+5. **Retrieve.** For the top 3 themes: 20 candidates, MMR (λ 0.7) down to 5, at most 2 chunks per source
+   item, abstract and results sections boosted ×1.15, user preference weights applied. The theme's top
+   chunk must reach cosine 0.72 against the topic query (raw score), or the theme is rephrased and then dropped.
+6. **Synthesize.** ToT beam search (depth 3, beam 2, branching 3-2-1) with one backtrack and a tie rule,
+   inside a budget of 20 LLM calls. Branch state lives in an MCP server backed by SQLite.
+7. **Check.** Code checks that every number and paper ID in a claim appears in its cited chunk and drops
+   claims that fail. One-source claims get cautious wording; announcements name the company and news names
+   the outlet.
+8. **Route and notify.** Human-review triggers hold a digest when needed. One email per run names the outcome.
+9. **Learn.** Your relevant / not relevant / noise ratings adjust per-feed and per-theme weights
+   (bounded 0.5 to 1.5) for the next run.
+
+The full design, its evolution across the course modules and every fixed parameter are in the project plan;
+`config.yaml` holds every threshold and budget.
+
+## Setup
+
+1. Install **Python 3.11 or later** ([python.org](https://www.python.org/downloads/)).
+2. Download this repo (**Code → Download ZIP**, then unzip), or `git clone` it.
+3. Double-click **`start.command`** (macOS) or **`start.bat`** (Windows), or run `./start.sh` (Linux).
+   The first start makes a virtual environment, installs everything (several GB, mostly PyTorch for Docling;
+   it takes several minutes), turns on the secret-scan hook in a git clone, creates an empty `.env`, and opens
+   the web app at <http://127.0.0.1:8050>.
+4. On the **Setup** page, paste your keys and click **Save**:
+
+   | Key | Used for | Needed |
+   |---|---|---|
+   | `ANTHROPIC_API_KEY` | All LLM roles | Required |
+   | `GEMINI_API_KEY` | Embeddings | Required |
+   | `YOUTUBE_API_KEY` | YouTube | For that source (skipped if empty) |
+   | `ARTIFICIAL_ANALYSIS_API_KEY` | Artificial Analysis | For that source (skipped if empty) |
+   | `GITHUB_TOKEN` | GitHub | Optional, strongly recommended (5,000 requests an hour instead of 60) |
+   | `HF_TOKEN` | Hugging Face and the Arena dataset | Optional |
+   | `SEMANTIC_SCHOLAR_API_KEY` | Semantic Scholar | Optional (without it, the shared pool often returns HTTP 429) |
+   | `SMTP_*` | Email notices | Optional |
+
+5. On the **Profiles** page, make your first topic profile with the profile assistant or the form.
+
+Every time after that, double-click the same start file and leave its window open: the scheduler runs inside
+the web app, and on start it runs any profile that came due while it was closed.
+
+**Keeping keys secret.** Keys are written only to `.env` on your machine (mode 600), which git ignores; the
+repo holds `.env.example` only. The Setup page shows each key as "set" with its last 4 characters. A gitleaks
+pre-commit hook blocks any commit that contains a key. Keys never appear in logs, traces, run reports,
+replay recordings, error messages or emails, and the web app listens on 127.0.0.1 only.
+
+## Usage
+
+You type no commands and no IDs. Everything is a page, a list or a button.
+
+| Page | What you do there |
+|---|---|
+| **Setup** | Paste API keys and email settings; see which sources will run and the storage status; send a test email. |
+| **Profiles** | See every profile with its cadence, plan status, last and next run. Make a profile by chat with the profile assistant ("Track cloud-hosted personal agents like Perplexity Computer. Weekly.") or the form. Click **Make plan**, review the terms per source and the feed list, **Approve**. Turn the schedule on or off, or **Run now**. |
+| **Digests** | Pick a profile and a digest. Click a citation number to see the cited chunk and a link to the original. Rate bullets and items as relevant, not relevant or noise. |
+| **Review** | Decide held cases: approve, edit (the edit must pass the output check again) or reject a held digest; keep or remove a one-source "new best" claim; approve or drop a held-back chunk. |
+| **Runs** | Watch a run stage by stage; past runs with status and alerts; charts of LLM calls, tokens, run time, escalation rate and source failures; each run report. |
+| **Evaluation** | **Run evaluation** (section below), **Replay** the recorded evaluation with no keys, label claims and branches, see the results table. |
+
+A topic profile is a YAML file in `profiles/` (see [`profiles/example.yaml`](profiles/example.yaml)). Each run
+writes `data/digests/<profile>/<date>-<run>/digest.md` and `report.html`.
+
+## Evaluation
+
+The evaluation compares three configurations on the same frozen 30-day snapshot of four topics (new
+foundation models, benchmarks and leaderboards, multi-agent LLM systems, cloud-hosted personal agents):
+
+| Configuration | Retrieval | Synthesis | Checks |
+|---|---|---|---|
+| A. Prompt-only baseline | none | one LLM call | none |
+| B. RAG, single pass | filtered MMR + relevance gate | one LLM call over the same chunks | none |
+| C. Full HorizonScan | filtered MMR + relevance gate | ToT beam search with the Critic | output checks + review triggers |
+
+Metrics: citation validity (code check), groundedness (hand labels on about 10 claims per digest), cost and
+latency (from traces), escalation rate and Critic calibration (C only). Five fault tests run on the full
+system: a failing source, an off-topic profile, a planted instruction, a planted wrong number, and a low call
+budget.
+
+Results land in [`eval/results/summary.md`](eval/results/), with the labelled claims as CSV, one trace export
+per run in `eval/results/traces/`, and sample digests for each configuration in [`examples/`](examples/).
+
+## Review without running
+
+- Read the sample digests in [`examples/`](examples/) and the trace exports in `eval/results/traces/`.
+- Or start the web app and click **Replay** on the Evaluation page: it reruns the recorded evaluation from the
+  saved snapshot and the recorded LLM and embedding responses (`eval/replay/`), with **no API keys, no network
+  and no cost**. The same thing without a browser: `.venv/bin/python -m horizonscan.cli eval --replay --faults`.
+
+## Safety
+
+| Layer | Guardrail |
+|---|---|
+| Static limits | Fixed source list; only the ingestion worker writes to ChromaDB; Pydantic schema check on every handoff; budgets (20 ToT calls, 3 rephrases, 10 follow-ups, 10 profile assistant calls, 5 ReAct steps per theme, 60 calls per run). |
+| Input checks | A profile must name a scope and a time window; a run needs an approved plan for the current profile; harvested text is wrapped as data, never instructions; the hold-back check keeps instruction-like or hidden text out of the index until you approve it; the relevance gate, plus a drift guard so a rephrase must stay on your topic. |
+| Generation rules | Every claim carries a chunk ID; cautious wording for one-source claims; companies and outlets are named; "no supported finding" is allowed. |
+| Output checks | The Critic checks each claim against its chunk; code checks numbers and paper IDs; failed claims are dropped. |
+| Observability | One trace record per handoff; alerts on budget hits, source failures and schema failures; the digest names any failed source. |
+
+Human review happens only when a trigger fires: no branch passes (fallback summary, labelled "unverified"),
+every theme fails the gate (flagged), the best branch is within 0.03 of the Critic threshold or the Critic and
+the code check disagree (digest held), a new-best claim rests on one pre-print (claim flagged), or a chunk was
+held back.
+
+**Known limitations.** An LLM is the judge, and the code check covers numbers and IDs only. Thresholds are
+starting values, not tuned on labelled data. Strict gates can drop true findings. The hold-back check is a
+heuristic. The evaluation is small (four topics, one labeller). Clusters have no ground truth. Harvesting
+depends on public rate limits; OpenReview's guest API supports relevance search only, so recent submissions
+are often missed. Preference weights are simple per-feed and per-theme weights, not a learned model.
+
+## What changed during implementation
+
+- **ToT agents and the MCP server.** The plan had the CrewAI agents call the branch-state MCP tools
+  themselves. Each tool call costs an LLM round trip and would break the 20-call budget, so the beam controller
+  calls the MCP tools on the agents' behalf; both agents still read and write one tree in the MCP server.
+  The CrewAI agents call Claude through HorizonScan's own LLM wrapper, so their calls are counted, traced
+  and recorded for replay.
+- **Relevance gate query.** The gate compares a theme's chunks with the topic query (profile name, scope and
+  key terms), so it measures relevance to your topic. Rephrases from the ReAct loop must stay within cosine
+  0.60 of the topic query (a new `min_query_topic_similarity` parameter), so the agent cannot "pass" the
+  gate by searching for something else.
+- **Polite fetch** honours a site's robots.txt `Crawl-delay` when it is longer than 2 seconds (arXiv asks for
+  15), so full-text parsing is capped per run (`parsing.max_html_papers_per_run`).
+- **Anthropic posts.** The sitemap's `lastmod` is an edit date, so a first run starts from the newest posts on
+  the news, research and engineering index pages; later runs diff the sitemap as planned.
+
+## Repository map
+
+```
+start.sh / start.command / start.bat   double-click start files
+config.yaml                            every threshold, budget and model name
+profiles/                              one YAML file per topic profile
+src/horizonscan/
+  cli.py                               entry point (web, run, plan, check-feeds, eval)
+  config.py  schemas.py  storage.py    settings and secrets, Pydantic records, SQLite
+  llm.py  embeddings.py                the one LLM wrapper and the embedder (budgets, traces, record/replay)
+  pipeline.py                          the LCEL orchestrator
+  profiles.py  profile_assistant.py    profile check and the profile assistant
+  scheduler.py  runner.py              APScheduler jobs; one worker process per run
+  ingestion/                           sources, discovery, linking, leaderboards, parsing, dedup, chunking, hold-back, worker
+  analysis/clustering.py               theme graph, communities, growth
+  retrieval/                           search plan, Retrieval Planner, follow-ups, ChromaDB store
+  synthesis/                           MCP server, CrewAI agents, Thought Generator, Critic, beam controller, baselines
+  guardrails/  review/  feedback/      input and output checks, fallback; triggers and queue; preference weights
+  digest/  notify/  observability/     digest renderer; email; traces, alerts, run report
+  evaluation.py                        snapshot, configurations A/B/C, fault tests, results
+  web/                                 Dash app and its six pages
+eval/                                  topics, snapshot, replay recordings, results
+examples/                              sample digests per configuration
+tests/                                 offline tests (fake LLM, hashing embedder, saved fixtures)
+docs/architecture.png                  the diagram above
+```
+
+## Development
+
+```bash
+.venv/bin/python -m pytest          # offline: no keys, no network
+.venv/bin/python -m horizonscan.cli check-feeds
+```

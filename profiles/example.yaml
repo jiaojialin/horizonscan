@@ -1,0 +1,15 @@
+# An example topic profile. HorizonScan ignores this file (example.yaml); copy it to <id>.yaml to use it,
+# or make a profile on the Profiles page.
+id: foundation-models
+name: New foundation models
+scope: >
+  New foundation model releases from labs and open-source groups,
+  with their benchmark results and leaderboard positions.
+include: [foundation model, model release, technical report, model card]
+exclude: [medical imaging]
+sources: [arxiv, semantic_scholar, github, openreview, huggingface,
+          hackernews, youtube, rss, arena, artificial_analysis, anthropic]
+feeds: []                    # extra RSS feed URLs, added to the defaults
+window_days: 30              # first run only
+cadence: weekly              # daily or weekly
+notify: me@example.com

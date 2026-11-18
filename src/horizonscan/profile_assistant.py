@@ -16,7 +16,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
-from .config import ALL_SOURCES, get_config
+from .config import ALL_SOURCES, get_config, get_secret
 from .ingestion.sources import default_feeds
 from .llm import LLM, BudgetExceeded, get_llm
 from .profiles import CheckResult, profile_check, to_yaml
@@ -112,6 +112,9 @@ def reply(state: ChatState, user_message: str, llm: LLM | None = None) -> ChatSt
     if state.calls >= limit:
         state.notes = [f"The assistant has used its {limit} replies for this draft. Edit the YAML directly or "
                        "start a new draft."]
+        return state
+    if llm is None and get_llm().mode in ("live", "record") and not get_secret("ANTHROPIC_API_KEY"):
+        state.notes = ["The profile assistant needs ANTHROPIC_API_KEY. Paste it on the Setup page, or use the Form tab."]
         return state
     state.messages.append({"role": "user", "content": user_message})
     feeds = "\n".join(f"- {u} ({k})" for u, k in default_feeds())
