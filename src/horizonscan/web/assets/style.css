@@ -111,3 +111,25 @@ pre { padding: 10px; overflow-x: auto; font-size: .82rem; white-space: pre-wrap;
 .chat-buttons { display: flex; flex-direction: column; gap: 6px; }
 /* Checkbox and radio labels follow the page text colour (they were dark on dark). */
 html body .dash-checklist label, html body .dash-radioitems label, html body label:has(> input[type=checkbox]) { color: var(--fg); }
+
+/* Profiles: the workflow strip (make -> plan -> approve -> schedule/run -> digest) */
+.wf { display: flex; align-items: stretch; gap: 6px; flex-wrap: wrap; }
+.wf-step { flex: 1 1 160px; min-width: 150px; display: block; text-decoration: none; color: var(--fg);
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--bg); }
+.wf-step:hover { border-color: var(--accent); }
+.wf-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.wf-num { width: 24px; height: 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  font-size: .8rem; font-weight: 700; border: 2px solid var(--line); color: var(--muted); flex: none; }
+.wf-title { font-weight: 600; }
+.wf-how { font-size: .8rem; color: var(--muted); }
+.wf-note { font-size: .8rem; margin-top: 6px; font-weight: 600; }
+.wf-arrow { align-self: center; color: var(--muted); font-size: 1.2rem; }
+.wf-step.done .wf-num { background: var(--ok); border-color: var(--ok); color: var(--bg); }
+.wf-step.done .wf-note { color: var(--ok); }
+.wf-step.current { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.wf-step.current .wf-num { border-color: var(--accent); color: var(--accent); }
+.wf-step.current .wf-note { color: var(--accent); }
+.wf-step.blocked { border-color: var(--bad); }
+.wf-step.blocked .wf-num { background: var(--bad); border-color: var(--bad); color: var(--bg); }
+.wf-step.blocked .wf-note { color: var(--bad); }
+@media (max-width: 760px) { .wf { flex-direction: column; } .wf-arrow { transform: rotate(90deg); } }

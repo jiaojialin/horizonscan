@@ -270,3 +270,41 @@ def test_assistant_send_shows_message_at_once():
     js = [cb for cb in app.callback_map.values() if cb.get("clientside_function") or "chat-send.disabled" in str(cb)]
     assert js
     assert "Thinking" in app._inline_scripts[-1] or any("Thinking" in s for s in app._inline_scripts)
+
+
+def test_profile_workflow_follows_the_profile(fake_llm, no_parse, cfg, keys):
+    """The How it works strip marks each step done, current or blocked for the picked profile."""
+    from horizonscan.profiles import set_schedule
+    from horizonscan.retrieval.search_plan import decide, make_plan
+    from horizonscan.web.pages.profiles import workflow_state, workflow_view
+
+    assert workflow_state(None)[0] == ["current", "todo", "todo", "todo", "todo"]
+    p = make_profile(schedule_on=False)
+    states, notes = workflow_state(None)
+    assert states[:2] == ["done", "current"] and "Pick a profile" in notes[1]
+    assert workflow_state(p.id)[0] == ["done", "current", "todo", "todo", "todo"]
+
+    plan = make_plan(p)
+    states, notes = workflow_state(p.id)
+    assert states[:3] == ["done", "done", "current"] and "approval" in notes[2]
+    decide(plan.plan_id, False)
+    assert workflow_state(p.id)[0][2] == "blocked"
+
+    approve(p)
+    states, notes = workflow_state(p.id)
+    assert states == ["done", "done", "done", "current", "todo"] and "Run now" in notes[3]
+    set_schedule(p.id, True)
+    states, notes = workflow_state(p.id)
+    assert states[3] == "done" and "Schedule on" in notes[3] and "Waiting for the first run" in notes[4]
+
+    cfg["retrieval"]["relevance_gate"] = 0.05
+    Pipeline(worker=Worker(clients=clients(), use_docling=False), branches_factory=LocalBranches,
+             notify=False).run(p)
+    assert workflow_state(p.id)[0] == ["done"] * 5
+
+    # A changed profile needs a new plan: back to step 2.
+    make_profile(schedule_on=True, include=["multi-agent", "agent memory"])
+    states, notes = workflow_state(p.id)
+    assert states[1] == "current" and "changed" in notes[1]
+    view = str(workflow_view(p.id))
+    assert "Make a plan" in view and "Read the digest" in view and "→" in view
