@@ -67,6 +67,10 @@ tot:
     completeness: 0.3
     logical_flow: 0.2
 
+dry_run:
+  reuse_hours: 24                  # a source that was ok or found nothing is not searched again for this long,
+                                   # unless its terms, qualifiers or feeds changed ("Dry run all" ignores this)
+
 run:
   max_llm_calls: 60                # whole run; at the cap the run returns the fallback summary
   planner_call_budget: 15

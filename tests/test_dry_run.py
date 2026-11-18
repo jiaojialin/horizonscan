@@ -12,7 +12,9 @@ from horizonscan.storage import get_storage
 
 def _counts():
     st = get_storage()
-    return {cls.__name__: st.count(cls) for cls in (Item, Chunk, Run, TraceRecord, Alert, SearchPlan, KV)}
+    counts = {cls.__name__: st.count(cls) for cls in (Item, Chunk, Run, TraceRecord, Alert, SearchPlan)}
+    counts["KV"] = sorted(k.key for k in st.find(KV))
+    return counts
 
 
 def test_dry_run_reports_each_source_and_changes_nothing(keys):
@@ -31,7 +33,10 @@ def test_dry_run_reports_each_source_and_changes_nothing(keys):
     assert report.total == sum(c.items for c in report.sources)
     assert any("Required keys are set" in t for _, t in report.checks)
     assert any("Tree-of-Thought" in t for t in report.later)
-    assert _counts() == before  # no items, chunks, runs, traces, alerts, plans or baselines written to the real database
+    after = _counts()
+    # Only the dry run's own result is kept; no items, chunks, runs, traces, alerts, plans or baselines.
+    assert after["KV"] == sorted(before["KV"] + [f"dryrun:{p.id}"])
+    assert {k: v for k, v in after.items() if k != "KV"} == {k: v for k, v in before.items() if k != "KV"}
 
 
 def test_dry_run_uses_unsaved_edits_and_flags_empty_sources(keys):
@@ -101,3 +106,72 @@ def test_dry_run_keeps_edit_warnings_while_polling(keys, monkeypatch):
         time.sleep(0.1)
     final = dr.latest(p.id)
     assert final.status == "done" and "'language' is not a qualifier" in str(dry_view(final))
+
+
+class Counting:
+    """Wraps fixture clients and counts which sources were searched."""
+
+    def __init__(self, fail=None):
+        self.inner = clients(fail=fail)
+        self.calls: list[str] = []
+        outer = self
+
+        class Wrapped:
+            def __init__(self, name):
+                self.name, self._c = name, outer.inner[name]
+
+            def harvest(self, ctx):
+                outer.calls.append(self.name)
+                return self._c.harvest(ctx)
+
+            def __getattr__(self, attr):
+                return getattr(self._c, attr)
+
+        self.clients = {n: Wrapped(n) for n in self.inner}
+
+
+def test_second_dry_run_only_searches_failed_changed_and_unchecked(keys):
+    from horizonscan.retrieval.search_plan import edit_plan
+
+    fake = Embedder(mode="fake", backend=hashing_embed)
+    p = make_profile(sources=["arxiv", "github", "rss", "hackernews"])
+    plan = make_plan(p, use_llm=False)
+    first = Counting(fail={"github"})
+    r1 = dr.dry_run(p, plan, clients=first.clients, embedder=fake)
+    assert sorted(set(first.calls)) == ["arxiv", "github", "hackernews", "rss"]
+    assert {c.source: c.status for c in r1.sources}["github"] == "failed"
+
+    second = Counting()
+    r2 = dr.dry_run(p, plan, clients=second.clients, embedder=fake)
+    assert set(second.calls) == {"github"}  # only the failed source is searched again
+    by = {c.source: c for c in r2.sources}
+    assert by["github"].status == "ok" and not by["github"].reused
+    assert by["arxiv"].reused and by["arxiv"].items == {c.source: c for c in r1.sources}["arxiv"].items
+    assert sorted(r2.reused) == ["arxiv", "hackernews", "rss"]
+
+    # Changing a source's terms means its earlier result no longer applies.
+    plan, _ = edit_plan(plan.plan_id, {"hackernews": {"terms": ["agent memory"], "qualifiers": {}}})
+    third = Counting()
+    dr.dry_run(p, plan, clients=third.clients, embedder=fake)
+    assert set(third.calls) == {"hackernews"}  # (searched twice when it expands its terms, as a run does)
+
+    # Dry run all searches everything again.
+    fourth = Counting()
+    dr.dry_run(p, plan, clients=fourth.clients, embedder=fake, rerun_all=True)
+    assert sorted(set(fourth.calls)) == ["arxiv", "github", "hackernews", "rss"]
+
+
+def test_saved_results_expire_and_survive_a_restart(keys, cfg):
+    from datetime import datetime, timedelta, timezone
+
+    fake = Embedder(mode="fake", backend=hashing_embed)
+    p = make_profile(sources=["arxiv"])
+    plan = make_plan(p, use_llm=False)
+    dr.dry_run(p, plan, clients=clients(), embedder=fake)
+    later = datetime.now(timezone.utc) + timedelta(hours=float(cfg["dry_run"]["reuse_hours"]) + 1)
+    assert not dr.plan_checks(p, plan, now=later)[0].reused  # too old: searched again
+    assert dr.plan_checks(p, plan)[0].reused
+
+    dr._runs.clear()  # as after a web app restart: the saved result is still shown
+    shown = dr.latest(p.id)
+    assert shown.status == "done" and shown.sources[0].status == "ok" and shown.sources[0].reused

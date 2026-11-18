@@ -9,7 +9,7 @@ from datetime import datetime
 import yaml
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
-from ...config import ALL_SOURCES, missing_required_keys
+from ...config import ALL_SOURCES, get_config, missing_required_keys
 from ...profiles import list_profiles, load_profile, profile_check, profile_path, save_profile, set_schedule
 from ...retrieval.search_plan import (ALLOWED_QUALIFIERS, apply_edits, decide, edit_plan, format_qualifiers,
                                       latest_plan, make_plan, parse_qualifiers, plan_status, split_list)
@@ -221,6 +221,7 @@ def dry_view(d):
     if d is None:
         return None
     warnings = [html.Div(f"Not used in this dry run: {w}", className="warn") for w in d.warnings]
+    reuse_hours = float(get_config().dry_run["reuse_hours"])
     rows = []
     for c in d.sources:
         label, cls = DRY_STATUS.get(c.status, (c.status, ""))
@@ -232,14 +233,21 @@ def dry_view(d):
             detail = "few results, so the expansion terms were used too. " + detail
         if c.status == "empty":
             detail = "No items in the window. Try broader or different terms for this source."
+        when = ""
+        if c.reused and c.checked_at:
+            when = "earlier, " + _fmt(datetime.fromisoformat(c.checked_at).astimezone())
+        elif c.checked_at:
+            when = f"now, {c.seconds}s"
         rows.append(html.Tr([html.Td(html.B(c.source)), html.Td(label, className=cls), html.Td(found),
                              html.Td(topic), html.Td(detail, className="muted dry-detail"),
-                             html.Td(f"{c.seconds}s" if c.seconds else "")]))
+                             html.Td(when, className="muted" if c.reused else "")]))
     window = (f"{d.window_start:%Y-%m-%d} to {d.window_end:%Y-%m-%d}"
               + (" (the first run's window)" if d.first_run else " (since the last run)"))
     if d.status == "running":
+        todo = [c.source for c in d.sources if not c.reused]
         head = html.P([html.Span("Dry run in progress… ", className="warn"),
-                       "Searching each source with this plan, as shown; nothing is saved."])
+                       f"Searching {', '.join(todo)} with this plan, as shown"
+                       + (f"; reusing earlier results for {', '.join(d.reused)}." if d.reused else ".")])
     elif d.status == "failed":
         head = html.P([html.Span("Dry run failed: ", className="bad"), d.error])
     else:
@@ -248,26 +256,31 @@ def dry_view(d):
                              "Edit their terms and dry run again, or approve as is.", className="warn")
                    if problems else html.Span("Every source returned results. If they look right, approve the plan.",
                                               className="ok"))
-        head = html.P([html.B(f"Dry run done in {d.seconds}s: {d.total} items. "), verdict])
+        searched = len(d.sources) - len(d.reused)
+        took = f"{searched} source(s) searched in {d.seconds}s" if searched else "nothing needed searching"
+        head = html.P([html.B(f"Dry run done ({took}): {d.total} items. "), verdict])
     gate = f" (topic similarity at least {d.gate:.2f}; a rough guide)" if d.gate else ""
     return html.Div(className="dry", children=[
         html.H3("Dry run", style={"marginTop": 0}), *warnings, head,
         html.P(f"Window: {window}. Nothing real changes: a throwaway database is used, so the index, run history "
-               "and what counts as new next time are untouched. No Claude calls, no digest, no email.",
-               className="muted"),
+               "and what counts as new next time are untouched. No Claude calls, no digest, no email. Only these "
+               "results are kept, so the next dry run can skip sources that were fine.", className="muted"),
         html.Table(className="t", children=[
             html.Thead(html.Tr([html.Th(x) for x in ["Source", "Result", "Items", f"On topic{gate}",
-                                                     "Top results, or the error", "Time"]])),
+                                                     "Top results, or the error", "Searched"]])),
             html.Tbody(rows)]),
-        html.H3("What a real run would need"),
-        html.Ul([html.Li(t, className=c) for c, t in d.checks]),
+        html.P(f"Reused from an earlier dry run (same terms, within {reuse_hours:g} hours): "
+               f"{', '.join(d.reused)}. Click Dry run all to search them again.", className="muted")
+        if d.reused else None,
+        html.H3("What a real run would need") if d.checks else None,
+        html.Ul([html.Li(t, className=c) for c, t in d.checks]) if d.checks else None,
         html.H3("What a real run would do next (not run in a dry run)"),
         html.Ol([html.Li(t) for t in d.later]),
     ]) if d.status != "running" else html.Div(className="dry", children=[
         html.H3("Dry run", style={"marginTop": 0}), *warnings, head,
         html.Table(className="t", children=[html.Thead(html.Tr([html.Th(x) for x in
                                                                 ["Source", "Result", "Items", "On topic",
-                                                                 "Top results, or the error", "Time"]])),
+                                                                 "Top results, or the error", "Searched"]])),
                                             html.Tbody(rows)])])
 
 
@@ -450,7 +463,10 @@ def layout(_search: str = ""):
                 html.Div(className="row", children=[
                     html.Button("Make a plan", id="make-plan", className="btn"),
                     html.Button("Dry run", id="dry-run", className="btn",
-                                title="Search every source with this plan, as shown, without changing anything"),
+                                title="Search the sources that failed, changed or were not checked yet, with this "
+                                      "plan as shown; earlier ok results are reused. Nothing real changes."),
+                    html.Button("Dry run all", id="dry-run-all", className="btn",
+                                title="Search every source again, ignoring earlier dry run results"),
                     html.Button("Approve plan", id="approve-plan", className="btn primary"),
                     html.Button("Discard edits", id="discard-edits", className="btn")]),
                 dcc.Interval(id="dry-tick", interval=1000, disabled=True),
@@ -535,7 +551,7 @@ def register(app):
 
     @app.callback(*step_outputs, Output("profile-panel-head", "children"), Output("plan-view", "children"),
                   Output("approve-plan", "disabled"), Output("discard-edits", "disabled"), Output("dry-run", "disabled"),
-                  Output("make-plan", "children"),
+                  Output("dry-run-all", "disabled"), Output("make-plan", "children"),
                   Output("schedule-view", "children"), Output("toggle-schedule", "children"),
                   Output("toggle-schedule", "disabled"), Output("run-now", "disabled"), Output("digest-view", "children"),
                   Input("step", "data"), Input("pick-profile", "value"), Input("tick", "data"))
@@ -552,7 +568,7 @@ def register(app):
         styles = [{} if i == open_step else {"display": "none"} for i in range(len(STEPS))]
         if pid is None:
             head = html.P("Making a new profile. Pick one above to work on it instead.", className="muted")
-            return (*kids, *classes, *styles, head, plan_view(None), True, True, True, "Make a plan",
+            return (*kids, *classes, *styles, head, plan_view(None), True, True, True, True, "Make a plan",
                     html.P("Pick a profile first.", className="muted"), "Turn schedule on", True, True,
                     html.P("Pick a profile first.", className="muted"))
         p = load_profile(pid)
@@ -562,7 +578,7 @@ def register(app):
         head = [html.Span(["Picked: ", html.B(p.name), f" ({p.id})"]),
                 html.Button("Change this profile", id="edit-profile", className="btn")]
         return (*kids, *classes, *styles, head, plan_editor(p, plan, ps), not has_plan, not has_plan, not has_plan,
-                "Make a new plan" if has_plan else "Make a plan", schedule_view(p, ps),
+                not has_plan, "Make a new plan" if has_plan else "Make a plan", schedule_view(p, ps),
                 "Turn schedule off" if p.schedule_on else "Turn schedule on", ps != "approved", ps != "approved",
                 digest_view(p))
 
@@ -606,13 +622,13 @@ def register(app):
             return html.Span(str(exc), className="bad"), no_update, no_update, no_update
 
     @app.callback(Output("dry-view", "children"), Output("dry-tick", "disabled"),
-                  Input("dry-run", "n_clicks"), State("pick-profile", "value"), *plan_edits,
-                  prevent_initial_call=True)
-    def start_dry_run(n, pid, t_ids, t_vals, q_ids, q_vals, f_vals):
+                  Input("dry-run", "n_clicks"), Input("dry-run-all", "n_clicks"), State("pick-profile", "value"),
+                  *plan_edits, prevent_initial_call=True)
+    def start_dry_run(n, n_all, pid, t_ids, t_vals, q_ids, q_vals, f_vals):
         """Dry run the plan as shown in the boxes, edits included, without saving them."""
         from ... import dry_run as dr
 
-        if not n or not pid:
+        if not (n or n_all) or not pid:
             return no_update, no_update
         p = load_profile(pid)
         plan = latest_plan(pid)
@@ -624,8 +640,8 @@ def register(app):
             notes = apply_edits(trial, p, queries, feeds)
         except ValueError as exc:
             return html.Span(f"Cannot dry run: {exc}", className="bad"), True
-        progress = dr.start(p, trial, warnings=notes)
-        return dry_view(progress), False
+        progress = dr.start(p, trial, warnings=notes, rerun_all=ctx.triggered_id == "dry-run-all")
+        return dry_view(progress), progress.status != "running"
 
     @app.callback(Output("dry-view", "children", allow_duplicate=True),
                   Output("dry-tick", "disabled", allow_duplicate=True),

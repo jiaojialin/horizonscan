@@ -10,12 +10,17 @@ Critic), the digest and the email. The dry run lists them, with what they would 
 
 Nothing real changes. The harvest runs against a throwaway database in a temporary folder, so the
 index, run history, alerts, page cache and the sitemap and leaderboard baselines that decide what is
-new next time are untouched. With a Gemini key it also embeds item titles and abstracts (a few cents
+new next time are untouched. The only thing kept is the dry run's own per-source result (one record,
+dryrun:<profile id>), so the next dry run can reuse it: sources that were ok or found nothing, with
+the same terms, qualifiers and feeds, within dry_run.reuse_hours, are not searched again; failed,
+skipped, changed and unchecked sources are. "Dry run all" searches every source again. With a Gemini key it also embeds item titles and abstracts (a few cents
 at most) to estimate how many look on the topic; that is a rough guide, not the run's relevance gate,
 which scores chunks.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import tempfile
 import threading
 import time
@@ -42,6 +47,62 @@ class SourceCheck:
     samples: list[dict] = field(default_factory=list)  # title, url, similarity
     error: str = ""
     seconds: float = 0.0
+    checked_at: str = ""  # ISO time this source was searched
+    reused: bool = False  # taken from an earlier dry run, not searched this time
+    sig: str = ""  # the plan's query for this source when it was searched
+
+
+REUSABLE = ("ok", "empty")
+
+
+def query_signature(plan: SearchPlan, source: str) -> str:
+    """What a source's search depends on in the plan: its terms and qualifiers (and the feeds, for rss)."""
+    q = plan.query_for(source)
+    body = {"terms": q.terms if q else [], "qualifiers": q.qualifiers if q else {}}
+    if source == "rss":
+        body["feeds"] = plan.feeds
+    return hashlib.sha1(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _key(profile_id: str) -> str:
+    return f"dryrun:{profile_id}"
+
+
+def save_results(profile_id: str, out: "DryRun", storage: Storage | None = None) -> None:
+    """Keep each source's result, so the next dry run only searches what needs it."""
+    fields = ("status", "items", "expanded", "on_topic", "samples", "error", "seconds", "checked_at", "sig")
+    (storage or get_storage()).kv_set(_key(profile_id), {
+        "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "window_start": out.window_start.isoformat(), "window_end": out.window_end.isoformat(),
+        "first_run": out.first_run, "gate": out.gate,
+        "sources": {c.source: {f: getattr(c, f) for f in fields} for c in out.sources
+                    if c.status not in ("waiting", "running")}})
+
+
+def saved_results(profile_id: str, storage: Storage | None = None) -> dict:
+    return (storage or get_storage()).kv_get(_key(profile_id), {}) or {}
+
+
+def plan_checks(profile: Profile, plan: SearchPlan, rerun_all: bool = False,
+                now: datetime | None = None) -> list[SourceCheck]:
+    """One check per source: an earlier result reused where it still applies, else waiting to be searched."""
+    now = now or datetime.now(timezone.utc)
+    max_age = timedelta(hours=float(get_config().dry_run["reuse_hours"]))
+    previous = {} if rerun_all else saved_results(profile.id).get("sources", {})
+    checks = []
+    for source in profile.sources:
+        sig = query_signature(plan, source)
+        prev = previous.get(source)
+        fresh = False
+        if prev and prev.get("status") in REUSABLE and prev.get("sig") == sig and prev.get("checked_at"):
+            fresh = now - datetime.fromisoformat(prev["checked_at"]) <= max_age
+        if fresh:
+            checks.append(SourceCheck(source, **{k: prev[k] for k in ("status", "items", "expanded", "on_topic",
+                                                                     "samples", "error", "seconds",
+                                                                     "checked_at", "sig")}, reused=True))
+        else:
+            checks.append(SourceCheck(source, sig=sig))
+    return checks
 
 
 @dataclass
@@ -63,6 +124,10 @@ class DryRun:
     @property
     def total(self) -> int:
         return sum(s.items for s in self.sources)
+
+    @property
+    def reused(self) -> list[str]:
+        return [s.source for s in self.sources if s.reused]
 
 
 def run_window(profile: Profile, storage: Storage | None = None,
@@ -124,19 +189,21 @@ def _on_topic(items: list[Item], profile: Profile, embedder) -> tuple[dict[str, 
 
 
 def dry_run(profile: Profile, plan: SearchPlan, clients: dict | None = None, embedder=None,
-            progress: DryRun | None = None) -> DryRun:
+            progress: DryRun | None = None, rerun_all: bool = False) -> DryRun:
     """Harvest with the plan in a throwaway database and report per source.
 
     Never raises: any error, including in setup, ends the dry run as "failed", so a background dry
     run can never stay "running" and block the next one.
     """
     out = progress
+    real = get_storage()  # the dry run's own results are kept here; the harvest uses a throwaway one
     try:
         if out is None:
             start, end, first = run_window(profile)
-            out = DryRun(profile.id, start, end, first, [SourceCheck(s) for s in profile.sources])
+            out = DryRun(profile.id, start, end, first, plan_checks(profile, plan, rerun_all))
         _harvest(profile, plan, out, clients, embedder)
         out.status = "done"
+        save_results(profile.id, out, real)
     except Exception as exc:  # noqa: BLE001 - shown on the page
         if out is None:
             out = DryRun(profile.id, datetime.now(timezone.utc), datetime.now(timezone.utc), True,
@@ -168,12 +235,16 @@ def _harvest(profile: Profile, plan: SearchPlan, out: DryRun, clients: dict | No
                 items: list[Item] = []
                 for source in profile.sources:  # one source at a time, so the page can show progress
                     check = by_source[source]
+                    if check.reused:
+                        continue
                     check.status = "running"
+                    check.sig = check.sig or query_signature(plan, source)
                     t0 = time.monotonic()
                     one = Profile.model_validate({**profile.model_dump(exclude={"fingerprint"}), "sources": [source]})
                     res = IngestResult()
                     got = worker.harvest(one, plan, run, start, end, res)
                     check.seconds = round(time.monotonic() - t0, 1)
+                    check.checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
                     if source in res.skipped_sources:
                         check.status, check.error = "skipped", "key missing"
                     elif source in res.failed_sources:
@@ -185,9 +256,13 @@ def _harvest(profile: Profile, plan: SearchPlan, out: DryRun, clients: dict | No
                         check.samples = [{"title": i.title, "url": i.url} for i in got[:3]]
                     items.extend(got)
                 try:
-                    if embedder is not None or get_secret("GEMINI_API_KEY"):
+                    if not items:
+                        pass
+                    elif embedder is not None or get_secret("GEMINI_API_KEY"):
                         sims, out.gate = _on_topic(items, profile, embedder or get_embedder())
                         for check in out.sources:
+                            if check.reused:
+                                continue
                             mine = [i for i in items if i.source == check.source]
                             if mine:
                                 check.on_topic = sum(1 for i in mine if sims.get(i.item_id, 0) >= out.gate)
@@ -209,7 +284,8 @@ _runs: dict[str, DryRun] = {}
 _lock = threading.Lock()
 
 
-def start(profile: Profile, plan: SearchPlan, warnings: list[str] | None = None) -> DryRun:
+def start(profile: Profile, plan: SearchPlan, warnings: list[str] | None = None,
+          rerun_all: bool = False) -> DryRun:
     """Start a dry run in a background thread (one per profile) and return its live progress.
 
     The window is worked out here, in the request's thread; the thread only harvests and reports.
@@ -219,7 +295,7 @@ def start(profile: Profile, plan: SearchPlan, warnings: list[str] | None = None)
         if current and current.status == "running":
             return current
         s, e, first = run_window(profile)
-        progress = DryRun(profile.id, s, e, first, [SourceCheck(x) for x in profile.sources],
+        progress = DryRun(profile.id, s, e, first, plan_checks(profile, plan, rerun_all),
                           warnings=list(warnings or []))
         _runs[profile.id] = progress
     threading.Thread(target=dry_run, args=(profile, plan), kwargs={"progress": progress}, daemon=True).start()
@@ -227,4 +303,16 @@ def start(profile: Profile, plan: SearchPlan, warnings: list[str] | None = None)
 
 
 def latest(profile_id: str) -> DryRun | None:
-    return _runs.get(profile_id)
+    """This session's dry run for the profile, or the saved result of an earlier one (e.g. after a restart)."""
+    if profile_id in _runs:
+        return _runs[profile_id]
+    saved = saved_results(profile_id)
+    if not saved.get("sources"):
+        return None
+    checks = [SourceCheck(src, **v, reused=True) for src, v in saved["sources"].items()]
+    out = DryRun(profile_id, datetime.fromisoformat(saved["window_start"]),
+                 datetime.fromisoformat(saved["window_end"]), saved.get("first_run", True), checks,
+                 status="done", gate=saved.get("gate", 0.0))
+    out.later = later_steps()
+    out.seconds = 0.0
+    return out
