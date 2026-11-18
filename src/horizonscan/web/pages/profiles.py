@@ -270,6 +270,26 @@ def _sent_cell(c):
     return parts
 
 
+SEARCHED_HELP = ("This run: the source was searched in this dry run; the time includes polite waits between "
+                 "requests, retries and the extra search with expansion terms. Reused: the result is from an "
+                 "earlier dry run, because the source's terms have not changed since; nothing was searched.")
+
+
+def _searched_cell(c, reuse_hours: float):
+    """Where the row's result came from: this dry run (and how long it took), or an earlier one."""
+    if not c.checked_at:
+        return ""
+    at = datetime.fromisoformat(c.checked_at).astimezone()
+    if c.reused:
+        when = at.strftime("%H:%M") if at.date() == datetime.now().astimezone().date() else _fmt(at)
+        return html.Span(f"reused from {when}", className="muted",
+                         title=f"Not searched this time: same terms as the dry run at {_fmt(at)}, and results are "
+                               f"reused for {reuse_hours:g} hours. Click Dry run all to search it again.")
+    return html.Span(f"this run · {c.seconds:g} s",
+                     title=f"Searched in this dry run, taking {c.seconds:g} seconds, including polite waits "
+                           "between requests, retries and any extra search with the expansion terms.")
+
+
 def _items_cell(c):
     if c.status in ("waiting", "running", "skipped", "failed"):
         return ""
@@ -302,11 +322,6 @@ def dry_view(d):
     rows = []
     for c in d.sources:
         label, cls = DRY_STATUS.get(c.status, (c.status, ""))
-        when = ""
-        if c.reused and c.checked_at:
-            when = "earlier, " + _fmt(datetime.fromisoformat(c.checked_at).astimezone())
-        elif c.checked_at:
-            when = f"now, {c.seconds}s"
         result = [html.Span(label, className=cls)]
         if c.status == "empty":
             result.append(html.Div(EMPTY_HINT.get(c.source, "No items in the window: try broader or different "
@@ -317,7 +332,7 @@ def dry_view(d):
             result.append(html.Div("Few results, so the expansion terms were used too.", className="hint"))
         rows.append(html.Tr([html.Td(html.B(c.source)), html.Td(result), html.Td(_sent_cell(c)),
                              html.Td(_items_cell(c)), html.Td(_topic_cell(c, d.gate)),
-                             html.Td(when, className="muted" if c.reused else "")]))
+                             html.Td(_searched_cell(c, reuse_hours))]))
     window = (f"{d.window_start:%Y-%m-%d} to {d.window_end:%Y-%m-%d}"
               + (" (the first run's window)" if d.first_run else " (since the last run)"))
     if d.status == "running":
@@ -345,7 +360,7 @@ def dry_view(d):
                "results are kept, so the next dry run can skip sources that were fine.", className="muted"),
         html.Table(className="t", children=[
             html.Thead(html.Tr([html.Th(x) for x in ["Source", "Result", "Searched with", "Items",
-                                                     f"On topic{gate}", "Searched"]])),
+                                                     f"On topic{gate}"]] + [html.Th("Searched", title=SEARCHED_HELP)])),
             html.Tbody(rows)]),
         html.P(f"Reused from an earlier dry run (same terms, within {reuse_hours:g} hours): "
                f"{', '.join(d.reused)}. Click Dry run all to search them again.", className="muted")
@@ -358,7 +373,8 @@ def dry_view(d):
         html.H3("Dry run", style={"marginTop": 0}), *warnings, head,
         html.Table(className="t", children=[html.Thead(html.Tr([html.Th(x) for x in
                                                                 ["Source", "Result", "Searched with", "Items",
-                                                                 "On topic", "Searched"]])),
+                                                                 "On topic"]] + [html.Th("Searched",
+                                                                                         title=SEARCHED_HELP)])),
                                             html.Tbody(rows)])])
 
 

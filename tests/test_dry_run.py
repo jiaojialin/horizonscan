@@ -75,7 +75,7 @@ def test_dry_run_page_view(keys):
     assert "What a real run would do next" in text
     import re
 
-    headers = re.findall(r"Th\('([^']*)'\)", text)
+    headers = re.findall(r"Th\((?:children=)?'([^']*)'", text)
     assert headers[:4] == ["Source", "Result", "Searched with", "Items"] and headers[-1] == "Searched"
 
 
@@ -323,3 +323,16 @@ def test_on_topic_appears_per_source_while_the_dry_run_is_going(keys):
     dr.dry_run(p, plan, clients={"arxiv": inner["arxiv"], "hackernews": Watch()}, embedder=fake, progress=progress)
     assert seen["arxiv_on_topic"] is not None
     assert progress.sources[1].on_topic is not None
+
+
+def test_searched_column_says_this_run_or_reused(keys):
+    from horizonscan.web.pages.profiles import dry_view
+
+    fake = Embedder(mode="fake", backend=hashing_embed)
+    p = make_profile(sources=["arxiv"])
+    plan = make_plan(p, use_llm=False)
+    first = str(dry_view(dr.dry_run(p, plan, clients=clients(), embedder=fake)))
+    assert "this run · " in first and " s'" in first.replace('"', "'") and "now," not in first
+    second = str(dry_view(dr.dry_run(p, plan, clients=clients(), embedder=fake)))
+    assert "reused from " in second and "Click Dry run all to search it again" in second
+    assert "polite waits between requests" in second  # the column header explains both
