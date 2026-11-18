@@ -181,3 +181,30 @@ def test_setup_callbacks_register():
     app = create_app(start_scheduler=False)
     outputs = " ".join(app.callback_map)
     assert "api-key-status" in outputs and "save-result" in outputs
+
+
+def test_setup_test_email_needs_smtp(monkeypatch):
+    """The test button stays disabled, with a hint, until SMTP_HOST and SMTP_FROM are saved; results read plainly."""
+    from dash import no_update
+
+    from horizonscan.config import SMTP_KEYS
+    from horizonscan.web.pages import setup
+
+    for name in SMTP_KEYS:
+        monkeypatch.delenv(name, raising=False)
+    page = str(setup.layout(""))
+    assert "smtp.gmail.com" in page and "app password" in page
+    assert "id='send-test', className='btn', disabled=True" in page and "at least SMTP_HOST and SMTP_FROM" in page
+
+    ids = [{"type": "key", "name": n} for n in SMTP_KEYS]
+    values = {"SMTP_HOST": "smtp.example.com", "SMTP_FROM": "bot@example.com"}
+    msg, _sources, labels, boxes, disabled, hint = setup.save_email_settings([values.get(n) for n in SMTP_KEYS], ids)
+    assert msg == "Saved SMTP_HOST, SMTP_FROM." and disabled is False and hint is None
+    assert "set (smtp.example.com)" in str(labels[0])
+    assert boxes[0] == "" and boxes[2] is no_update  # saved boxes clear; untouched ones stay
+
+    assert "Sent to a@b.c" in str(setup.test_email_message("a@b.c", "sent"))
+    assert "not set up yet" in str(setup.test_email_message("a@b.c", "skipped: SMTP not set up"))
+    assert "Enter an address" in str(setup.test_email_message(None, "skipped: no address"))
+    refused = str(setup.test_email_message("a@b.c", "error: (535, 'bad credentials')"))
+    assert "Check the host, port, user and password" in refused and "bad credentials" in refused
