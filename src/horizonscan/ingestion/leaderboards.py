@@ -131,21 +131,56 @@ class ArenaClient(SourceClient):
 
 
 class ArtificialAnalysisClient(SourceClient):
-    """Artificial Analysis free Data API: benchmark indices, prices and speed per model."""
+    """Artificial Analysis Data API (V2 language models): Intelligence Index, prices and speed per model.
+
+    Uses /api/v2/language/models/free, which every key tier may call (the legacy /api/v2/data/llms/models
+    was retired on 2026-11-04 and answers 410). The free body has no blended price, so it is computed with
+    Artificial Analysis's 3:1 input:output blend. Speed comes from performance_v3 (the v1 "performance"
+    fields return null from 2026-12-10), falling back to performance. Free keys get 100 requests a day, so
+    one harvest reads at most MAX_PAGES pages. Data is credited to Artificial Analysis (their terms).
+    """
 
     name = "artificial_analysis"
-    API = "https://artificialanalysis.ai/api/v2/data/llms/models"
+    API = "https://artificialanalysis.ai/api/v2/language/models/free"
     TOP_N = 25
+    MAX_PAGES = 3
+
+    @staticmethod
+    def blended_price(pricing: dict) -> float | None:
+        if pricing.get("price_1m_blended_3_to_1") is not None:  # present for Pro-shaped bodies
+            return pricing["price_1m_blended_3_to_1"]
+        i, o = pricing.get("price_1m_input_tokens"), pricing.get("price_1m_output_tokens")
+        if i is None or o is None:
+            return None
+        return (3 * float(i) + float(o)) / 4
+
+    @staticmethod
+    def speed(m: dict) -> float | None:
+        v3 = (m.get("performance_v3") or {}).get("mean_output_tokens_per_second")
+        if v3:
+            return v3
+        return (m.get("performance") or {}).get("median_output_tokens_per_second") or \
+            m.get("median_output_tokens_per_second")
+
+    def models(self, key: str) -> list[dict]:
+        out: list[dict] = []
+        for page in range(1, self.MAX_PAGES + 1):
+            data = get_json(self.API, params={"page": page}, headers={"x-api-key": key}, retries=2)
+            if not isinstance(data, dict):
+                return out + list(data or [])
+            out.extend(data.get("data") or [])
+            if not (data.get("pagination") or {}).get("has_more"):
+                break
+        return out
 
     def harvest(self, ctx: HarvestContext) -> list[Item]:
         key = get_secret("ARTIFICIAL_ANALYSIS_API_KEY")
         if not key:
             raise SourceError("artificial_analysis: ARTIFICIAL_ANALYSIS_API_KEY is not set")
-        data = get_json(self.API, headers={"x-api-key": key}, retries=2)
-        models = data.get("data", data) if isinstance(data, dict) else data
+        models = self.models(key)
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         rows = []
-        for m in models or []:
+        for m in models:
             ev = m.get("evaluations") or {}
             pr = m.get("pricing") or {}
             idx = ev.get("artificial_analysis_intelligence_index")
@@ -153,10 +188,10 @@ class ArtificialAnalysisClient(SourceClient):
                 "model": m.get("name") or m.get("slug"), "slug": m.get("slug"),
                 "organization": (m.get("model_creator") or {}).get("name"),
                 "release_date": m.get("release_date"), "intelligence_index": idx,
-                "coding_index": ev.get("artificial_analysis_coding_index"),
-                "math_index": ev.get("artificial_analysis_math_index"),
-                "price_blended": pr.get("price_1m_blended_3_to_1"),
-                "speed": m.get("median_output_tokens_per_second"), "category": "intelligence_index",
+                "coding_index": ev.get("artificial_analysis_coding_index"),  # no longer published (null)
+                "price_blended": self.blended_price(pr),
+                "price_input": pr.get("price_1m_input_tokens"), "price_output": pr.get("price_1m_output_tokens"),
+                "speed": self.speed(m), "category": "intelligence_index",
             })
         ranked = sorted([r for r in rows if r["intelligence_index"] is not None],
                         key=lambda r: -r["intelligence_index"])
@@ -173,7 +208,8 @@ class ArtificialAnalysisClient(SourceClient):
             ctx.storage.kv_set("aa_snapshot_dates", sorted(dates + [today]))
 
         def fmt(r: Row) -> str:
-            price = f"${r['price_blended']:.2f} per 1M tokens (blended)" if r["price_blended"] is not None else "price n/a"
+            price = (f"${r['price_blended']:.2f} per 1M tokens (blended 3:1)" if r["price_blended"] is not None
+                     else "price n/a")
             speed = f"{r['speed']:.0f} output tokens/s" if r["speed"] else "speed n/a"
             return (f"rank {r['rank']}: {r['model']} ({r['organization']}), Intelligence Index "
                     f"{r['intelligence_index']:.1f}, {price}, {speed}, released {r['release_date'] or 'n/a'}")
@@ -187,7 +223,8 @@ class ArtificialAnalysisClient(SourceClient):
             item_id=f"aa:llms@{today}", source="artificial_analysis", source_type="leaderboard",
             url="https://artificialanalysis.ai/leaderboards/models", title=f"Artificial Analysis model index ({today})",
             authors=["Artificial Analysis"], published_at=parse_dt(today),
-            summary=f"Artificial Analysis language model list on {today}: {len(ranked)} ranked models.",
+            summary=f"Artificial Analysis language model list on {today}: {len(ranked)} ranked models. "
+                    "Source: Artificial Analysis (artificialanalysis.ai).",
             sections=sections, run_id=ctx.run_id, feed="artificial_analysis", parse_method="api",
             extra={"diff": diff},
         )]

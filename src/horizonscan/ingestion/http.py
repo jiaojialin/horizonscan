@@ -114,6 +114,8 @@ def get(url: str, *, params: dict | None = None, headers: dict | None = None, re
             if resp.status_code < 400:
                 return resp
             last, status = f"HTTP {resp.status_code}", resp.status_code
+            if resp.status_code == 410:
+                last += " (Gone: the service retired this API address; HorizonScan needs an update for it)"
             overload = resp.status_code in RETRY_STATUS
             if not overload:
                 break
