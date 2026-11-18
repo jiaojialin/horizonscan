@@ -75,6 +75,7 @@ run:
   schedule_check_minutes: 60
   progress_poll_seconds: 3
   fallback_top_items: 10
+  stale_run_grace_seconds: 120     # a queued run with no worker process after this is marked interrupted
 
 clustering:
   edge_threshold: 0.80

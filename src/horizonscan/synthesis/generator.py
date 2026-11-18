@@ -127,7 +127,7 @@ class ThoughtGenerator:
         desc = (f"Given the outline below, propose {n} different evidence mappings. A mapping keeps the outline's "
                 "structure but assigns each point the exact chunks that support it, splits or drops points that no "
                 "chunk supports, and lists what the evidence does not cover. Return them as outlines.\n" + RULES)
-        payload = "OUTLINE:\n" + json.dumps(outline) + "\n\nEVIDENCE:\n" + self.evidence
+        payload = "EVIDENCE:\n" + self.evidence + "\n\nOUTLINE:\n" + json.dumps(outline)
         return run_task("thought_generator", desc, payload, OutlineSet,
                         run_id=self.run_id, stage="synthesis", step="tot_mapping", llm=self.llm)
 
@@ -136,6 +136,6 @@ class ThoughtGenerator:
                 "a one-sentence summary per theme, update bullets grouped by theme (at most 5 per theme), and a "
                 "technology map of the models, methods, benchmarks, tools and products mentioned, each with the "
                 "chunk IDs that mention it.\n" + RULES)
-        payload = "EVIDENCE MAPPING:\n" + json.dumps(mapping) + "\n\nEVIDENCE:\n" + self.evidence
+        payload = "EVIDENCE:\n" + self.evidence + "\n\nEVIDENCE MAPPING:\n" + json.dumps(mapping)
         return run_task("thought_generator", desc, payload, Draft,
                         run_id=self.run_id, stage="synthesis", step="tot_draft", llm=self.llm)

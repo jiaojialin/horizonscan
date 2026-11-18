@@ -10,9 +10,10 @@ import os
 import subprocess
 import sys
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from typing import Iterator
 
-from .config import ROOT, data_dir
+from .config import ROOT, data_dir, get_config
 from .schemas import Run
 from .storage import Storage, get_storage
 
@@ -33,8 +34,31 @@ def profile_lock(profile_id: str) -> Iterator[None]:
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
+def lock_free(profile_id: str) -> bool:
+    """True when no worker process holds this profile's lock."""
+    with open(lock_path(profile_id), "w") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(fh, fcntl.LOCK_UN)
+        return True
+
+
 def active_run(profile_id: str, storage: Storage | None = None) -> Run | None:
-    runs = [r for r in (storage or get_storage()).find(Run, profile_id=profile_id) if r.status in ("queued", "running")]
+    """The queued or running run for a profile. A run whose worker died is marked failed (interrupted)."""
+    storage = storage or get_storage()
+    runs = [r for r in storage.find(Run, profile_id=profile_id) if r.status in ("queued", "running")]
+    if not runs:
+        return None
+    grace = timedelta(seconds=int(get_config().run["stale_run_grace_seconds"]))
+    now = datetime.now(timezone.utc)
+    if lock_free(profile_id):
+        for r in runs:
+            if now - r.started_at > grace:
+                r.status, r.error, r.ended_at = "failed", "interrupted: the worker process stopped", now
+                storage.put(r)
+        runs = [r for r in runs if r.status in ("queued", "running")]
     return max(runs, key=lambda r: r.started_at) if runs else None
 
 

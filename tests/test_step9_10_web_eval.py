@@ -114,3 +114,18 @@ def test_evaluation_record_then_replay(isolated, cfg, keys, monkeypatch, tmp_pat
     assert [(r["config"], r["status"], r["claims"], r["valid_citations"]) for r in again["runs"]] == \
         [(r["config"], r["status"], r["claims"], r["valid_citations"]) for r in out["runs"]]
     assert {f["test"]: f["passed"] for f in again["faults"]} == faults
+
+
+def test_interrupted_run_does_not_block_schedule(isolated):
+    from horizonscan.runner import active_run, profile_lock
+
+    p = make_profile()
+    old = Run(profile_id=p.id, status="queued", started_at=datetime.now(timezone.utc) - timedelta(hours=1))
+    get_storage().put(old)
+    with profile_lock(p.id):  # a live worker holds the lock: the run is active
+        assert active_run(p.id).run_id == old.run_id
+    assert active_run(p.id) is None  # no worker: marked interrupted
+    assert get_storage().get(Run, old.run_id).status == "failed"
+    fresh = Run(profile_id=p.id, status="queued")
+    get_storage().put(fresh)
+    assert active_run(p.id).run_id == fresh.run_id  # within the grace period

@@ -81,7 +81,9 @@ class Critic:
 
     def score(self, content: dict[str, Any], depth: int) -> CriticScore:
         kind = {1: "outline", 2: "evidence mapping", 3: "final digest draft"}.get(depth, "branch")
-        desc = f"Score this {kind} against the evidence.\n{RUBRIC}"
-        payload = f"{kind.upper()}:\n{json.dumps(content)}\n\nEVIDENCE:\n{self.evidence}"
+        # The description and the evidence come first and are the same for every Critic call in a run,
+        # so prompt caching reuses that prefix; only the branch at the end changes.
+        desc = f"Score the branch at the end of the input against the evidence.\n{RUBRIC}"
+        payload = f"EVIDENCE:\n{self.evidence}\n\nBRANCH TO SCORE ({kind}):\n{json.dumps(content)}"
         return run_task("critic", desc, payload, CriticScore, run_id=self.run_id, stage="synthesis",
                         step=f"critic_d{depth}", llm=self.llm)

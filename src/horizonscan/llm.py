@@ -242,6 +242,8 @@ class AnthropicBackend:
             output_config["format"] = {"type": "json_schema", "schema": req["json_schema"]}
         if output_config:
             kwargs["output_config"] = output_config
+        # Automatic prompt caching: the ToT calls share the system prompt and the evidence prefix.
+        kwargs["cache_control"] = {"type": "ephemeral"}
 
         use_fallbacks = self.fallbacks_ok and req["model"] in _FALLBACK_MODELS
         try:
@@ -283,7 +285,9 @@ class AnthropicBackend:
             "tool_uses": tool_uses,
             "content": content,
             "stop_reason": resp.stop_reason,
-            "input_tokens": resp.usage.input_tokens,
+            "input_tokens": resp.usage.input_tokens + (getattr(resp.usage, "cache_read_input_tokens", 0) or 0)
+            + (getattr(resp.usage, "cache_creation_input_tokens", 0) or 0),
+            "cache_read_tokens": getattr(resp.usage, "cache_read_input_tokens", 0) or 0,
             "output_tokens": resp.usage.output_tokens,
             "model": resp.model,
         }
