@@ -135,7 +135,9 @@ class SearchPlan(Record):
     metadata_filter: dict[str, Any] = Field(default_factory=dict)
     feeds: list[str] = Field(default_factory=list)
     status: Literal["draft", "approved", "rejected"] = "draft"
+    origin: Literal["planner", "default", "edited"] = "planner"  # who wrote the current terms
     created_at: datetime = Field(default_factory=now)
+    edited_at: datetime | None = None
     approved_at: datetime | None = None
 
     def query_for(self, source: str) -> SourceQuery | None:

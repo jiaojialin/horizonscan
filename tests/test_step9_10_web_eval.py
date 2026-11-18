@@ -273,38 +273,78 @@ def test_assistant_send_shows_message_at_once():
 
 
 def test_profile_workflow_follows_the_profile(fake_llm, no_parse, cfg, keys):
-    """The How it works strip marks each step done, current or blocked for the picked profile."""
+    """The How it works strip marks each of the four steps for the picked profile and opens the next one."""
     from horizonscan.profiles import set_schedule
     from horizonscan.retrieval.search_plan import decide, make_plan
-    from horizonscan.web.pages.profiles import workflow_state, workflow_view
+    from horizonscan.web.pages.profiles import current_step, workflow_state, workflow_view
 
-    assert workflow_state(None)[0] == ["current", "todo", "todo", "todo", "todo"]
+    assert workflow_state(None)[0] == ["current", "todo", "todo", "todo"]
     p = make_profile(schedule_on=False)
     states, notes = workflow_state(None)
-    assert states[:2] == ["done", "current"] and "Pick a profile" in notes[1]
-    assert workflow_state(p.id)[0] == ["done", "current", "todo", "todo", "todo"]
+    assert states[0] == "current" and "Pick one" in notes[0]
+    states, notes = workflow_state(p.id)
+    assert states == ["done", "current", "todo", "todo"] and notes[1] == "No plan yet" and current_step(states) == 1
 
     plan = make_plan(p)
-    states, notes = workflow_state(p.id)
-    assert states[:3] == ["done", "done", "current"] and "approval" in notes[2]
+    assert workflow_state(p.id)[1][1] == "Review and approve"
     decide(plan.plan_id, False)
-    assert workflow_state(p.id)[0][2] == "blocked"
+    assert workflow_state(p.id)[0][1] == "blocked"
 
     approve(p)
     states, notes = workflow_state(p.id)
-    assert states == ["done", "done", "done", "current", "todo"] and "Run now" in notes[3]
+    assert states == ["done", "done", "current", "todo"] and "run now" in notes[2] and current_step(states) == 2
     set_schedule(p.id, True)
     states, notes = workflow_state(p.id)
-    assert states[3] == "done" and "Schedule on" in notes[3] and "Waiting for the first run" in notes[4]
+    assert states[2] == "done" and "Schedule on" in notes[2] and "Waiting for the first run" in notes[3]
 
     cfg["retrieval"]["relevance_gate"] = 0.05
     Pipeline(worker=Worker(clients=clients(), use_docling=False), branches_factory=LocalBranches,
              notify=False).run(p)
-    assert workflow_state(p.id)[0] == ["done"] * 5
+    assert workflow_state(p.id)[0] == ["done"] * 4
 
-    # A changed profile needs a new plan: back to step 2.
-    make_profile(schedule_on=True, include=["multi-agent", "agent memory"])
+    make_profile(schedule_on=True, include=["multi-agent", "agent memory"])  # a changed profile needs a new plan
     states, notes = workflow_state(p.id)
     assert states[1] == "current" and "changed" in notes[1]
     view = str(workflow_view(p.id))
-    assert "Make a plan" in view and "Read the digest" in view and "→" in view
+    assert "Plan" in view and "Digest" in view and "→" in view and "wf-step current open" in view
+
+
+def test_user_can_edit_the_plan_before_approving(fake_llm, keys):
+    """Human in the loop: the planner proposes, the user edits (checked like the AI's plan) and approves."""
+    from horizonscan.retrieval.search_plan import approved_plan, edit_plan, latest_plan, make_plan, plan_status
+    from horizonscan.web.pages.profiles import approve_with_edits, collect_edits, plan_view
+
+    p = make_profile()
+    plan = make_plan(p, use_llm=False)
+    assert plan.origin == "default"  # no AI plan in this test: labelled as the rule-based fallback
+    assert "Rule-based default plan" in str(plan_view(p.id))
+
+    queries = {"arxiv": {"terms": ["agent memory", "shared KV cache"],
+                         "qualifiers": {"categories": "cs.MA,cs.XX", "language": "python"}},
+               "github": {"terms": ["multi-agent framework"], "qualifiers": {"min_stars": "lots"}}}
+    edited, notes = edit_plan(plan.plan_id, queries, feeds=["https://example.org/feed.xml", "not a url"])
+    assert edited.origin == "edited" and edited.status == "draft" and edited.edited_at
+    arxiv = edited.query_for("arxiv")
+    assert arxiv.terms == ["agent memory", "shared KV cache"] and arxiv.qualifiers == {"categories": "cs.MA"}
+    assert edited.query_for("github").qualifiers == {}
+    assert edited.feeds == ["https://example.org/feed.xml"]
+    text = " ".join(notes)
+    assert "cs.XX" in text and "'language' is not a qualifier" in text and "whole number" in text and "not a url" in text
+    with pytest.raises(ValueError, match="at least one search term"):
+        edit_plan(plan.plan_id, {"arxiv": {"terms": [], "qualifiers": {}}})
+
+    # The page's Approve plan button: unchanged boxes approve as is; changed boxes are saved, then approved.
+    t_ids = [{"type": "plan-terms", "source": q.source} for q in edited.queries]
+    t_vals = [", ".join(q.terms) for q in edited.queries]
+    q_ids = [{"type": "plan-quals", "source": q.source} for q in edited.queries]
+    q_vals = ["; ".join(f"{k}={v}" for k, v in q.qualifiers.items()) for q in edited.queries]
+    same = collect_edits(t_ids, t_vals, q_ids, q_vals, ["https://example.org/feed.xml"])
+    assert "Plan approved." in str(approve_with_edits(p.id, *same))
+    assert plan_status(p) == "approved"
+    assert "Already approved" in str(approve_with_edits(p.id, *same))
+
+    t_vals[0] = "agent memory, memory sharing, multi-agent LLM"
+    changed = collect_edits(t_ids, t_vals, q_ids, q_vals, ["https://example.org/feed.xml"])
+    assert "edits were saved and the plan is approved" in str(approve_with_edits(p.id, *changed))
+    assert approved_plan(p).query_for(edited.queries[0].source).terms[-1] == "multi-agent LLM"
+    assert latest_plan(p.id).origin == "edited"

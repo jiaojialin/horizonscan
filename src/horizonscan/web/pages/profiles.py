@@ -1,14 +1,18 @@
-"""Profiles: the profile list, plan approval, schedule, Run now, the profile assistant and the form."""
+"""Profiles: one profile at a time through four steps (profile, plan, schedule or run, digest).
+
+The How it works strip shows where the picked profile is; clicking a step opens only that step's panel.
+"""
 from __future__ import annotations
 
 from datetime import datetime
 
 import yaml
-from dash import Input, Output, State, ctx, dcc, html, no_update
+from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from ...config import ALL_SOURCES, missing_required_keys
 from ...profiles import list_profiles, load_profile, profile_check, profile_path, save_profile, set_schedule
-from ...retrieval.search_plan import decide, latest_plan, make_plan, plan_status
+from ...retrieval.search_plan import (ALLOWED_QUALIFIERS, decide, edit_plan, format_qualifiers, latest_plan,
+                                      make_plan, parse_qualifiers, plan_status, split_list)
 from ...runner import active_run, start_run
 from ...scheduler import next_due
 from ...schemas import Digest, Run
@@ -16,6 +20,15 @@ from ...storage import get_storage
 
 STATUS_CLASS = {"approved": "ok", "needs approval": "warn", "changed since approval": "warn", "no plan": "muted",
                 "rejected": "bad"}
+
+
+ORIGIN = {
+    "planner": ("Proposed by the Retrieval Planner (AI).", "muted"),
+    "default": ("Rule-based default plan: the AI planner was not available (is ANTHROPIC_API_KEY set on the Setup "
+                "page?). It uses the profile's include terms everywhere; edit it, or click Make a new plan later.",
+                "warn"),
+    "edited": ("Edited by you.", "ok"),
+}
 
 
 def _fmt(dt: datetime | None) -> str:
@@ -44,35 +57,6 @@ def profile_table():
         html.Tbody(rows or [html.Tr(html.Td("No profiles yet. Make one below.", colSpan=6, className="muted"))])])
     errors = [html.Div(className="notice", children=f"{name}: {'; '.join(errs)}") for name, errs in bad.items()]
     return html.Div([table, *errors])
-
-
-def plan_view(profile_id: str | None):
-    if not profile_id:
-        return html.P("Pick a profile.", className="muted")
-    try:
-        p = load_profile(profile_id)
-    except (FileNotFoundError, ValueError) as exc:
-        return html.Div(str(exc), className="bad")
-    plan = latest_plan(p.id)
-    ps = plan_status(p)
-    head = html.P(["Plan status: ", html.B(ps, className=STATUS_CLASS.get(ps, ""))])
-    if plan is None:
-        return html.Div([head, html.P("Click Make plan. The Retrieval Planner proposes search terms per source; "
-                                      "you approve the plan once.", className="muted")])
-    rows = [html.Tr([html.Td(q.source), html.Td(", ".join(q.terms)),
-                     html.Td(", ".join(f"{k}={v}" for k, v in q.qualifiers.items()) or "—")]) for q in plan.queries]
-    return html.Div([
-        head,
-        html.P(f"Plan made {_fmt(plan.created_at)} · {plan.status}"
-               + (f" · approved {_fmt(plan.approved_at)}" if plan.approved_at else ""), className="muted"),
-        html.P(plan.metadata_filter.get("rationale", ""), className="muted"),
-        html.Table(className="t", children=[html.Thead(html.Tr([html.Th("Source"), html.Th("Terms"), html.Th("Qualifiers")])),
-                                            html.Tbody(rows)]),
-        html.H3("Metadata filter"),
-        html.Pre(yaml.safe_dump({k: v for k, v in plan.metadata_filter.items() if k != "rationale"}, sort_keys=False)),
-        html.H3(f"Feeds ({len(plan.feeds)})"),
-        html.Ul([html.Li(f) for f in plan.feeds]) if plan.feeds else html.P("RSS is not used.", className="muted"),
-    ])
 
 
 def _profile_options():
@@ -126,134 +110,295 @@ def form_fields():
     ])
 
 
-def layout(_search: str = ""):
+
+# ---------------------------------------------------------------- step 2: the plan, editable
+
+
+def plan_editor(p, plan, ps: str):
+    """The plan as an editable table: terms and qualifiers per source, and the feed list."""
+    if plan is None or ps in ("no plan", "changed since approval"):
+        why = ("The profile changed after its plan was made, so it needs a new plan."
+               if ps == "changed since approval" else "This profile has no plan yet.")
+        return html.Div([html.P(why), html.P("Click Make a plan: the Retrieval Planner (AI) turns the profile into "
+                                             "search terms for each source. You can edit them before approving.",
+                                             className="muted")])
+    origin, cls = ORIGIN.get(plan.origin, ORIGIN["planner"])
+    status = {"approved": html.Span("Approved", className="ok"),
+              "needs approval": html.Span("Waiting for your approval", className="warn"),
+              "rejected": html.Span("Rejected: make a new plan", className="bad")}.get(ps, html.Span(ps))
+    rows = []
+    for q in plan.queries:
+        allowed = ALLOWED_QUALIFIERS.get(q.source, [])
+        rows.append(html.Tr([
+            html.Td(html.B(q.source)),
+            html.Td(dcc.Textarea(id={"type": "plan-terms", "source": q.source}, value=", ".join(q.terms),
+                                 className="plan-terms")),
+            html.Td([dcc.Input(id={"type": "plan-quals", "source": q.source}, value=format_qualifiers(q.qualifiers),
+                               disabled=not allowed, placeholder="key=value; key=value" if allowed else "none",
+                               className="plan-quals"),
+                     html.Div("allowed: " + ", ".join(allowed) if allowed else "this source takes no qualifiers",
+                              className="hint")]),
+        ]))
+    feeds = []
+    if "rss" in p.sources:
+        feeds = [html.H3("Feeds (one URL per line)"),
+                 dcc.Textarea(id={"type": "plan-feeds", "i": 0}, value="\n".join(plan.feeds),
+                              style={"height": "110px"})]
+    note = plan.metadata_filter.get("rationale", "")
     return html.Div([
-        dcc.Store(id="chat-store", data={"messages": [], "calls": 0, "draft": ""}),
-        html.H1("Profiles"),
-        html.P("A profile says what to watch. A new or changed profile needs its search plan approved before it runs.",
-               className="lede"),
-        html.Div(className="card", children=[
-            html.H2("How it works", style={"marginTop": 0}),
-            html.Div(id="workflow", children=workflow_view(None)),
-        ]),
-        html.Div(className="card", children=[html.Div(id="profile-table", children=profile_table())]),
-        html.Div(className="card", id="plan-card", children=[
-            html.H2("Plan, schedule and runs", style={"marginTop": 0}),
-            html.Div(className="row", children=[
-                dcc.Dropdown(id="pick-profile", options=_profile_options(), placeholder="Pick a profile",
-                             className="grow"),
-                html.Button("Make plan", id="make-plan", className="btn"),
-                html.Button("Approve", id="approve-plan", className="btn primary"),
-                html.Button("Reject", id="reject-plan", className="btn danger"),
-                html.Button("Schedule on/off", id="toggle-schedule", className="btn"),
-                html.Button("Run now", id="run-now", className="btn primary"),
-                html.Button("Edit", id="edit-profile", className="btn")]),
-            dcc.Loading(html.Div(id="action-result", className="muted", style={"marginTop": "8px"})),
-            html.Div(id="plan-view", style={"marginTop": "10px"}),
-        ]),
-        html.Div(className="card", id="make-card", children=[
-            html.H2("Make or change a profile", style={"marginTop": 0}),
-            dcc.Tabs(id="make-tabs", value="chat", children=[
-                dcc.Tab(label="Profile assistant", value="chat", children=[
-                    html.P("Chat with the assistant to draft a profile, or to change one (pick it above and "
-                           "click Edit). It drafts the YAML below; you save it.", className="muted",
-                           style={"margin": "10px 0 6px"}),
-                    html.Div(id="chat-log", className="chat", children=chat_view([])),
-                    html.Div(className="chat-compose", children=[
-                        dcc.Textarea(id="chat-input", className="grow",
-                                     placeholder="Type your message to the assistant, e.g. \"Track open-weight "
-                                                 "coding models. Weekly.\" or \"drop YouTube\""),
-                        html.Div(className="chat-buttons", children=[
-                            html.Button("Send", id="chat-send", className="btn primary"),
-                            html.Button("New chat", id="chat-reset", className="btn")])]),
-                    html.Div(id="chat-notes", className="chat-status"),
-                ]),
-                dcc.Tab(label="Form", value="form", children=[form_fields()]),
-            ]),
-            html.H3("Draft (YAML)"),
-            dcc.Textarea(id="draft-yaml", style={"height": "260px"}),
-            html.Div(id="draft-check", style={"margin": "6px 0"}),
-            html.Div(className="row", children=[
-                dcc.Checklist(id="overwrite", options=[{"label": " overwrite the existing file", "value": "yes"}], value=[]),
-                html.Button("Check", id="check-draft", className="btn"),
-                html.Button("Save", id="save-draft", className="btn primary")]),
-            html.Div(id="save-draft-result", style={"marginTop": "6px"}),
-        ]),
+        html.P(["Plan status: ", html.B(status), " · made ", _fmt(plan.created_at),
+                f" · edited {_fmt(plan.edited_at)}" if plan.edited_at else "",
+                f" · approved {_fmt(plan.approved_at)}" if plan.approved_at else ""]),
+        html.P(origin, className=cls),
+        html.P(["Planner's note: ", note], className="muted") if note and plan.origin != "edited" else None,
+        html.P("Change any search terms (comma-separated) or qualifiers, then click Approve plan. Your edits are "
+               "checked with the same rules as the AI's plan. The time window and exclude terms come from the "
+               f"profile ({p.window_days} days; exclude: {', '.join(p.exclude) or 'none'}).", className="muted"),
+        html.Table(className="t plan-table", children=[
+            html.Thead(html.Tr([html.Th("Source"), html.Th("Search terms"), html.Th("Qualifiers")])),
+            html.Tbody(rows)]),
+        *feeds,
     ])
 
 
+def plan_view(profile_id: str | None):
+    if not profile_id:
+        return html.P("Pick a profile first.", className="muted")
+    p = load_profile(profile_id)
+    return plan_editor(p, latest_plan(p.id), plan_status(p))
+
+
+def collect_edits(terms_ids, terms_vals, quals_ids, quals_vals, feeds_vals):
+    """The plan table's boxes as edit_plan arguments."""
+    quals = {i["source"]: v for i, v in zip(quals_ids, quals_vals)}
+    queries = {i["source"]: {"terms": split_list(v), "qualifiers": parse_qualifiers(quals.get(i["source"]))}
+               for i, v in zip(terms_ids, terms_vals)}
+    feeds = split_list(feeds_vals[0]) if feeds_vals else None
+    return queries, feeds
+
+
+def _unchanged(plan, queries, feeds) -> bool:
+    current = {q.source: {"terms": q.terms, "qualifiers": q.qualifiers} for q in plan.queries}
+    same_q = all(current.get(s) == e for s, e in queries.items())
+    return same_q and (feeds is None or feeds == plan.feeds)
+
+
+def approve_with_edits(pid: str, queries, feeds):
+    """Approve plan: save any edits first (checked), then approve. Returns a message component."""
+    p = load_profile(pid)
+    plan = latest_plan(pid)
+    if plan is None or plan.fingerprint != p.fingerprint:
+        return html.Span("Make a plan for the current version of this profile first.", className="warn")
+    notes = []
+    edited = not _unchanged(plan, queries, feeds)
+    if edited:
+        try:
+            plan, notes = edit_plan(plan.plan_id, queries, feeds)
+        except ValueError as exc:
+            return html.Span(f"Not approved: {exc}", className="bad")
+    elif plan.status == "approved":
+        return html.Span("Already approved; nothing changed. Edit a box first to change the plan.", className="muted")
+    decide(plan.plan_id, True)
+    msg = "Your edits were saved and the plan is approved." if edited else "Plan approved."
+    return html.Div([html.Span(msg + " Next: step 3, schedule it or run it now.", className="ok"),
+                     *[html.Div(n, className="warn") for n in notes]])
+
+
+# ---------------------------------------------------------------- step 3 and 4
+
+
+def schedule_view(p, ps: str):
+    st = get_storage()
+    if ps != "approved":
+        return html.P("Approve the plan first (step 2). Runs need an approved plan for the current profile.",
+                      className="warn")
+    runs = sorted([r for r in st.find(Run, profile_id=p.id) if r.mode == "full"], key=lambda r: r.started_at)
+    nxt = next_due(p, st) if p.schedule_on else None
+    busy = active_run(p.id, st)
+    return html.Div([
+        html.P(["Schedule: ", html.B("on" if p.schedule_on else "off", className="ok" if p.schedule_on else "muted"),
+                f" · {p.cadence.value}" + (f" · next run {_fmt(nxt) if nxt else 'now'}" if p.schedule_on else "")]),
+        html.P(["Last run: ", _fmt(runs[-1].started_at) + f" ({runs[-1].status})" if runs else "never",
+                " · ", dcc.Link("all runs", href="/runs")]),
+        html.P(f"A run is {busy.status} now." if busy else "", className="warn") if busy else None,
+        html.P("The schedule runs the profile every day or week (change the cadence in the profile). Run now starts "
+               "one run straight away; it waits if a run is already going.", className="muted"),
+    ])
+
+
+def digest_view(p):
+    digests = sorted(get_storage().find(Digest, profile_id=p.id), key=lambda d: d.created_at, reverse=True)
+    if not digests:
+        return html.P("No digest yet. It appears here after the first run finishes.", className="muted")
+    return html.Ul([html.Li([dcc.Link(_fmt(d.created_at), href=f"/digests?digest={d.digest_id}"),
+                             html.Span(f" · {d.status}", className=f"status-{d.status}"),
+                             html.Div(d.summary[:160] + ("…" if len(d.summary) > 160 else ""), className="muted")])
+                    for d in digests[:8]])
+
+
+# ---------------------------------------------------------------- the workflow strip
+
+
 STEPS = [
-    ("Make a profile", "Chat with the assistant or fill in the form, then Save.", "#make-card"),
-    ("Make a plan", "Pick the profile and click Make plan: the planner proposes search terms per source.", "#plan-card"),
-    ("Approve the plan", "Review the terms and feeds, then click Approve. A changed profile needs a new plan.",
-     "#plan-card"),
-    ("Schedule or run", "Turn the schedule on for daily or weekly runs, or click Run now for one run.", "#plan-card"),
-    ("Read the digest", "Each run makes a digest on the Digests page (and an email, if set up).", "/digests"),
+    ("Profile", "What to watch: make one with the assistant or the form, or change the picked one."),
+    ("Plan", "The AI proposes search terms per source. Edit them if you like, then approve."),
+    ("Schedule or run", "Turn the schedule on for daily or weekly runs, or run it once now."),
+    ("Digest", "Each run makes a digest (and an email, if set up)."),
 ]
 
 
 def workflow_state(profile_id: str | None) -> tuple[list[str], list[str]]:
-    """Per step: done, current, todo or blocked, plus a short status line for the selected profile."""
+    """Per step: done, current, todo or blocked, plus a short status line for the picked profile."""
     profiles, _ = list_profiles()
     if not profiles:
-        return ["current", "todo", "todo", "todo", "todo"], ["No profiles yet", "", "", "", ""]
+        return ["current", "todo", "todo", "todo"], ["No profiles yet", "", "", ""]
     if not profile_id or profile_id not in {p.id for p in profiles}:
-        return (["done", "current", "todo", "todo", "todo"],
-                [f"{len(profiles)} saved", "Pick a profile above to continue", "", "", ""])
+        return ["current", "todo", "todo", "todo"], ["Pick one above, or make a new one", "", "", ""]
     p = load_profile(profile_id)
     st = get_storage()
     ps = plan_status(p, st)
+    plan = latest_plan(p.id, st)
     runs = [r for r in st.find(Run, profile_id=p.id) if r.mode == "full"]
     digests = st.find(Digest, profile_id=p.id)
-    states, notes = ["done"], [f"{p.name}"]
-    if ps in ("no plan", "changed since approval"):
-        states += ["current", "todo", "todo"]
-        notes += ["Profile changed since the last plan: make a new one" if ps == "changed since approval"
-                  else "No plan yet", "", ""]
-    elif ps in ("needs approval", "rejected"):
-        states += ["done", "blocked" if ps == "rejected" else "current", "todo"]
-        notes += ["Plan made", "Rejected: change the profile or make a new plan" if ps == "rejected"
-                  else "Waiting for your approval", ""]
-    else:  # approved
-        states += ["done", "done"]
-        notes += ["Plan made", "Approved"]
-        busy = active_run(p.id, st)
-        if busy:
-            states.append("current")
-            notes.append(f"Run {busy.status}")
-        elif p.schedule_on or runs:
-            states.append("done")
-            nxt = next_due(p, st) if p.schedule_on else None
-            notes.append(f"Schedule on, next {_fmt(nxt) if nxt else 'now'}" if p.schedule_on
-                         else f"{len(runs)} run(s), schedule off")
-        else:
-            states.append("current")
-            notes.append("Turn the schedule on or click Run now")
+    states, notes = ["done"], [p.name]
+    if ps == "approved":
+        states.append("done")
+        notes.append("Approved" + (" (with your edits)" if plan and plan.origin == "edited" else ""))
+    elif ps == "needs approval":
+        states.append("current")
+        notes.append("Review and approve")
+    elif ps == "rejected":
+        states.append("blocked")
+        notes.append("Rejected: make a new plan")
+    else:
+        states.append("current")
+        notes.append("Profile changed: make a new plan" if ps == "changed since approval" else "No plan yet")
+    if ps != "approved":
+        states += ["todo", "todo"]
+        notes += ["", ""]
+        return states, notes
+    busy = active_run(p.id, st)
+    if busy:
+        states.append("current")
+        notes.append(f"Run {busy.status}")
+    elif p.schedule_on or runs:
+        states.append("done")
+        nxt = next_due(p, st) if p.schedule_on else None
+        notes.append(f"Schedule on, next {_fmt(nxt) if nxt else 'now'}" if p.schedule_on
+                     else f"{len(runs)} run(s), schedule off")
+    else:
+        states.append("current")
+        notes.append("Turn the schedule on or run now")
     if digests:
         states.append("done")
         notes.append(f"{len(digests)} digest(s)")
     else:
-        states.append("current" if states[3] == "done" and runs else "todo")
-        notes.append("Waiting for the first run" if states[3] != "todo" else "")
+        states.append("todo")
+        notes.append("Waiting for the first run" if states[2] == "done" or busy else "")
     return states, notes
 
 
-def workflow_view(profile_id: str | None = None):
-    """The profile workflow as a row of numbered steps joined by arrows, with each step's state."""
-    states, notes = workflow_state(profile_id)
-    mark = {"done": "✓", "current": "", "todo": "", "blocked": "!"}
-    items = []
-    for i, ((title, how, href), state, note) in enumerate(zip(STEPS, states, notes), start=1):
-        if i > 1:
-            items.append(html.Div("→", className="wf-arrow", **{"aria-hidden": "true"}))
-        link = dcc.Link if href.startswith("/") else html.A
-        items.append(link(href=href, className=f"wf-step {state}", children=[
-            html.Div(className="wf-head", children=[html.Span(mark[state] or str(i), className="wf-num"),
+def current_step(states: list[str]) -> int:
+    """The step to open by default: the first that is not done (or the last)."""
+    return next((i for i, s in enumerate(states) if s != "done"), len(states) - 1)
+
+
+def step_button(i: int, state: str, note: str, open_: bool):
+    title, how = STEPS[i]
+    mark = {"done": "✓", "blocked": "!"}.get(state, str(i + 1))
+    return [html.Div(className="wf-head", children=[html.Span(mark, className="wf-num"),
                                                    html.Span(title, className="wf-title")]),
             html.Div(how, className="wf-how"),
-            html.Div(note, className="wf-note") if note else None,
-        ]))
-    return html.Div(className="wf", role="list", children=items)
+            html.Div(note, className="wf-note") if note else None]
+
+
+def workflow_view(profile_id: str | None = None, open_step: int | None = None):
+    """The four steps as a row of boxes joined by arrows (used for tests and the first render)."""
+    states, notes = workflow_state(profile_id)
+    open_step = current_step(states) if open_step is None else open_step
+    items = []
+    for i in range(len(STEPS)):
+        if i:
+            items.append(html.Div("→", className="wf-arrow", **{"aria-hidden": "true"}))
+        items.append(html.Button(id=f"wf-{i}", n_clicks=0, className=_step_class(states[i], i == open_step),
+                                 children=step_button(i, states[i], notes[i], i == open_step)))
+    return html.Div(className="wf", children=items)
+
+
+def _step_class(state: str, open_: bool) -> str:
+    return f"wf-step {state}" + (" open" if open_ else "")
+
+
+def layout(_search: str = ""):
+    panel = lambda i, kids: html.Div(id=f"panel-{i}", className="step-panel", children=kids)  # noqa: E731
+    return html.Div([
+        dcc.Store(id="chat-store", data={"messages": [], "calls": 0, "draft": ""}),
+        dcc.Store(id="step", data=None),
+        dcc.Store(id="tick", data=0),
+        html.H1("Profiles"),
+        html.P("A profile says what to watch. HorizonScan's planner turns it into a search plan; you check, edit and "
+               "approve the plan once, then schedule it or run it.", className="lede"),
+        html.Div(className="card", children=[html.H2("Your profiles", style={"marginTop": 0}),
+                                             html.Div(id="profile-table", children=profile_table())]),
+        html.Div(className="card", children=[
+            html.Div(className="row", children=[
+                dcc.Dropdown(id="pick-profile", options=_profile_options(), placeholder="Pick a profile",
+                             className="grow"),
+                html.Button("New profile", id="new-profile", className="btn")]),
+            html.Div(style={"marginTop": "12px"}, children=workflow_view(None)),
+            panel(0, [
+                html.H2("Step 1 · Profile", className="panel-title"),
+                html.Div(id="profile-panel-head", className="row"),
+                dcc.Tabs(id="make-tabs", value="chat", children=[
+                    dcc.Tab(label="Profile assistant", value="chat", children=[
+                        html.P("Chat with the assistant to draft a profile, or click Change this profile to "
+                               "change the picked one. It drafts the YAML below; you save it.", className="muted",
+                               style={"margin": "10px 0 6px"}),
+                        html.Div(id="chat-log", className="chat", children=chat_view([])),
+                        html.Div(className="chat-compose", children=[
+                            dcc.Textarea(id="chat-input", className="grow",
+                                         placeholder="Type your message to the assistant, e.g. \"Track open-weight "
+                                                     "coding models. Weekly.\" or \"drop YouTube\""),
+                            html.Div(className="chat-buttons", children=[
+                                html.Button("Send", id="chat-send", className="btn primary"),
+                                html.Button("New chat", id="chat-reset", className="btn")])]),
+                        html.Div(id="chat-notes", className="chat-status"),
+                    ]),
+                    dcc.Tab(label="Form", value="form", children=[form_fields()]),
+                ]),
+                html.H3("Draft (YAML)"),
+                dcc.Textarea(id="draft-yaml", style={"height": "260px"}),
+                html.Div(id="draft-check", style={"margin": "6px 0"}),
+                html.Div(className="row", children=[
+                    dcc.Checklist(id="overwrite", options=[{"label": " overwrite the existing file", "value": "yes"}],
+                                  value=[]),
+                    html.Button("Check", id="check-draft", className="btn"),
+                    html.Button("Save profile", id="save-draft", className="btn primary")]),
+                html.Div(id="save-draft-result", style={"marginTop": "6px"}),
+            ]),
+            panel(1, [
+                html.H2("Step 2 · Plan", className="panel-title"),
+                html.Div(className="row", children=[
+                    html.Button("Make a plan", id="make-plan", className="btn"),
+                    html.Button("Approve plan", id="approve-plan", className="btn primary"),
+                    html.Button("Discard edits", id="discard-edits", className="btn")]),
+                dcc.Loading(html.Div(id="plan-result", style={"marginTop": "8px"})),
+                html.Div(id="plan-view", style={"marginTop": "10px"}),
+            ]),
+            panel(2, [
+                html.H2("Step 3 · Schedule or run", className="panel-title"),
+                html.Div(id="schedule-view"),
+                html.Div(className="row", children=[
+                    html.Button("Turn schedule on", id="toggle-schedule", className="btn"),
+                    html.Button("Run now", id="run-now", className="btn")]),
+                html.Div(id="action-result", style={"marginTop": "8px"}),
+            ]),
+            panel(3, [
+                html.H2("Step 4 · Digest", className="panel-title"),
+                html.Div(id="digest-view"),
+            ]),
+        ]),
+    ])
 
 
 def _check_view(text: str):
@@ -312,44 +457,112 @@ def chat_turn(trigger, text, data):
 
 
 def register(app):
-    @app.callback(Output("action-result", "children"), Output("plan-view", "children"),
-                  Output("profile-table", "children"), Output("workflow", "children"),
-                  Input("pick-profile", "value"), Input("make-plan", "n_clicks"), Input("approve-plan", "n_clicks"),
-                  Input("reject-plan", "n_clicks"), Input("toggle-schedule", "n_clicks"), Input("run-now", "n_clicks"),
-                  prevent_initial_call=True)
-    def actions(pid, *_):
+    step_outputs = [Output(f"wf-{i}", "children") for i in range(len(STEPS))] + \
+                   [Output(f"wf-{i}", "className") for i in range(len(STEPS))] + \
+                   [Output(f"panel-{i}", "style") for i in range(len(STEPS))]
+
+    @app.callback(*step_outputs, Output("profile-panel-head", "children"), Output("plan-view", "children"),
+                  Output("approve-plan", "disabled"), Output("discard-edits", "disabled"), Output("make-plan", "children"),
+                  Output("schedule-view", "children"), Output("toggle-schedule", "children"),
+                  Output("toggle-schedule", "disabled"), Output("run-now", "disabled"), Output("digest-view", "children"),
+                  Input("step", "data"), Input("pick-profile", "value"), Input("tick", "data"))
+    def render(step, pid, _tick):
+        """Draw the strip and open one panel: the clicked step, or the picked profile's next step."""
+        valid = pid in {p.id for p in list_profiles()[0]}
+        pid = pid if valid else None
+        states, notes = workflow_state(pid)
+        open_step = current_step(states) if step is None else step
+        if pid is None:
+            open_step = 0
+        kids = [step_button(i, states[i], notes[i], i == open_step) for i in range(len(STEPS))]
+        classes = [_step_class(states[i], i == open_step) for i in range(len(STEPS))]
+        styles = [{} if i == open_step else {"display": "none"} for i in range(len(STEPS))]
+        if pid is None:
+            head = html.P("Making a new profile. Pick one above to work on it instead.", className="muted")
+            return (*kids, *classes, *styles, head, plan_view(None), True, True, "Make a plan",
+                    html.P("Pick a profile first.", className="muted"), "Turn schedule on", True, True,
+                    html.P("Pick a profile first.", className="muted"))
+        p = load_profile(pid)
+        ps = plan_status(p)
+        plan = latest_plan(pid)
+        has_plan = plan is not None and plan.fingerprint == p.fingerprint and ps != "rejected"
+        head = [html.Span(["Picked: ", html.B(p.name), f" ({p.id})"]),
+                html.Button("Change this profile", id="edit-profile", className="btn")]
+        return (*kids, *classes, *styles, head, plan_editor(p, plan, ps), not has_plan, not has_plan,
+                "Make a new plan" if has_plan else "Make a plan", schedule_view(p, ps),
+                "Turn schedule off" if p.schedule_on else "Turn schedule on", ps != "approved", ps != "approved",
+                digest_view(p))
+
+    @app.callback(Output("step", "data"), [Input(f"wf-{i}", "n_clicks") for i in range(len(STEPS))],
+                  Input("pick-profile", "value"), prevent_initial_call=True)
+    def choose_step(*args):
+        trig = ctx.triggered_id
+        if isinstance(trig, str) and trig.startswith("wf-"):
+            if not ctx.triggered[0]["value"]:
+                return no_update
+            return int(trig.split("-")[1])
+        return None  # a new profile picked: open its next step
+
+    plan_edits = [State({"type": "plan-terms", "source": ALL}, "id"), State({"type": "plan-terms", "source": ALL}, "value"),
+                  State({"type": "plan-quals", "source": ALL}, "id"), State({"type": "plan-quals", "source": ALL}, "value"),
+                  State({"type": "plan-feeds", "i": ALL}, "value")]
+
+    @app.callback(Output("plan-result", "children"), Output("tick", "data"), Output("step", "data", allow_duplicate=True),
+                  Output("profile-table", "children"),
+                  Input("make-plan", "n_clicks"), Input("approve-plan", "n_clicks"), Input("discard-edits", "n_clicks"),
+                  State("pick-profile", "value"), State("tick", "data"), *plan_edits, prevent_initial_call=True)
+    def plan_actions(_m, _a, _d, pid, tick, t_ids, t_vals, q_ids, q_vals, f_vals):
         trig = ctx.triggered_id
         if not pid:
-            return "Pick a profile first.", plan_view(None), profile_table(), workflow_view(None)
-        msg = ""
+            return html.Span("Pick a profile first.", className="warn"), no_update, no_update, no_update
+        try:
+            if trig == "make-plan":
+                plan = make_plan(load_profile(pid))
+                msg = html.Span(f"Plan made with {len(plan.queries)} source queries. Check the terms below, edit any "
+                                "you like, then click Approve plan.", className="ok")
+                return msg, tick + 1, 1, profile_table()
+            if trig == "discard-edits":
+                return html.Span("Edits discarded.", className="muted"), tick + 1, 1, no_update
+            queries, feeds = collect_edits(t_ids, t_vals, q_ids, q_vals, f_vals)
+            msg = approve_with_edits(pid, queries, feeds)
+            approved = plan_status(load_profile(pid)) == "approved"
+            return msg, tick + 1, 2 if approved else 1, profile_table()  # approved: show step 3 to confirm it
+        except (FileNotFoundError, ValueError, KeyError) as exc:
+            return html.Span(str(exc), className="bad"), no_update, no_update, no_update
+
+    @app.callback(Output("action-result", "children"), Output("tick", "data", allow_duplicate=True),
+                  Output("profile-table", "children", allow_duplicate=True),
+                  Input("toggle-schedule", "n_clicks"), Input("run-now", "n_clicks"),
+                  State("pick-profile", "value"), State("tick", "data"), prevent_initial_call=True)
+    def run_actions(_t, _r, pid, tick):
+        trig = ctx.triggered_id
+        if not pid:
+            return html.Span("Pick a profile first.", className="warn"), no_update, no_update
         try:
             p = load_profile(pid)
-            if trig == "make-plan":
-                plan = make_plan(p)
-                msg = f"Plan made with {len(plan.queries)} source queries. Review it below, then Approve."
-            elif trig in ("approve-plan", "reject-plan"):
-                plan = latest_plan(pid)
-                if plan is None or plan.fingerprint != p.fingerprint:
-                    msg = "Make a plan for the current version of this profile first."
-                else:
-                    decide(plan.plan_id, trig == "approve-plan")
-                    msg = "Plan approved. Scheduled runs can now start." if trig == "approve-plan" else "Plan rejected."
-            elif trig == "toggle-schedule":
+            if plan_status(p) != "approved":
+                return html.Span("Approve the plan first (step 2).", className="warn"), no_update, no_update
+            if trig == "toggle-schedule":
                 p = set_schedule(pid, not p.schedule_on)
-                msg = f"Schedule turned {'on' if p.schedule_on else 'off'}."
-            elif trig == "run-now":
+                msg = html.Span(f"Schedule turned {'on' if p.schedule_on else 'off'}.", className="ok")
+            else:
                 if missing_required_keys():
-                    msg = f"Set these keys on the Setup page first: {', '.join(missing_required_keys())}."
-                elif plan_status(p) != "approved":
-                    msg = "Approve the search plan first."
-                else:
-                    busy = active_run(pid)
-                    start_run(pid)
-                    msg = html.Span(["Run started. ", dcc.Link("Watch it on the Runs page", href="/runs"),
-                                     " (it waits for the current run to finish)." if busy else "."])
+                    return html.Span(f"Set these keys on the Setup page first: {', '.join(missing_required_keys())}.",
+                                     className="warn"), no_update, no_update
+                busy = active_run(pid)
+                start_run(pid)
+                msg = html.Span(["Run started. ", dcc.Link("Watch it on the Runs page", href="/runs"),
+                                 " (it waits for the current run to finish)." if busy else "."], className="ok")
+            return msg, tick + 1, profile_table()
         except (FileNotFoundError, ValueError) as exc:
-            msg = html.Span(str(exc), className="bad")
-        return msg, plan_view(pid), profile_table(), workflow_view(pid)
+            return html.Span(str(exc), className="bad"), no_update, no_update
+
+    @app.callback(Output("pick-profile", "value", allow_duplicate=True), Output("chat-store", "data", allow_duplicate=True),
+                  Output("chat-log", "children", allow_duplicate=True), Output("draft-yaml", "value", allow_duplicate=True),
+                  Output("step", "data", allow_duplicate=True), Output("overwrite", "value", allow_duplicate=True),
+                  Input("new-profile", "n_clicks"), prevent_initial_call=True)
+    def new_profile(_n):
+        return None, {"messages": [], "calls": 0, "draft": ""}, chat_view([]), "", 0, []
 
     # Show the user's message and a "Thinking" line at once, in the browser; the reply replaces them.
     app.clientside_callback(
@@ -392,15 +605,17 @@ def register(app):
 
     @app.callback(Output("draft-yaml", "value", allow_duplicate=True), Output("chat-store", "data", allow_duplicate=True),
                   Output("chat-log", "children", allow_duplicate=True), Output("make-tabs", "value"),
+                  Output("overwrite", "value", allow_duplicate=True),
                   Input("edit-profile", "n_clicks"), State("pick-profile", "value"), prevent_initial_call=True)
-    def edit(_n, pid):
+    def edit(n, pid):
+        """Open the picked profile in the chat and the draft box (the button is redrawn, so check it was pressed)."""
         from ... import profile_assistant as pa
 
-        if not pid:
-            return no_update, no_update, no_update, no_update
+        if not n or not pid:
+            return no_update, no_update, no_update, no_update, no_update
         state = pa.start_from(load_profile(pid))
         return state.draft_yaml, {"messages": state.messages, "calls": 0, "draft": state.draft_yaml}, \
-            chat_view(state.messages), "chat"
+            chat_view(state.messages), "chat", ["yes"]
 
     @app.callback(Output("draft-yaml", "value", allow_duplicate=True), Input("form-to-draft", "n_clicks"),
                   State("f-id", "value"), State("f-name", "value"), State("f-scope", "value"),
@@ -435,7 +650,5 @@ def register(app):
             return html.Span(f"{path.name} already exists. Tick 'overwrite the existing file' to replace it.",
                              className="warn"), no_update, no_update, no_update
         save_profile(res.profile, overwrite=True)
-        return html.Span([f"Saved {path.name}. Next: step 2, ", html.A("Make a plan", href="#plan-card"),
-                          " (it is now picked above)."], className="ok"), \
+        return html.Span(f"Saved {path.name}. Next: step 2, the plan.", className="ok"), \
             profile_table(), _profile_options(), res.profile.id
-

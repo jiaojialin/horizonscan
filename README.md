@@ -33,7 +33,8 @@ Cluster labels use Claude Haiku 5.5. Embeddings use Google's `gemini-embedding-0
 One run, step by step:
 
 1. **Plan the search.** For a new or changed profile, the Retrieval Planner maps the topic to terms and
-   qualifiers per source. You approve the plan once; it is stored with the profile's fingerprint.
+   qualifiers per source. You review it, edit any terms, qualifiers or feeds, and approve it once (human in
+   the loop); it is stored with the profile's fingerprint, so a changed profile needs a new plan.
 2. **Harvest.** The ingestion worker fetches items inside the time window from arXiv, Semantic Scholar,
    GitHub, OpenReview, Hugging Face, the Arena leaderboard, Artificial Analysis, Hacker News, YouTube, RSS
    feeds and the Anthropic sitemap. Sparse results trigger query expansion and citation hops. Papers are
@@ -103,7 +104,7 @@ You type no commands and no IDs. Everything is a page, a list or a button.
 | Page | What you do there |
 |---|---|
 | **Setup** | Paste API keys and email settings (stored in your OS keychain); see which sources will run and the storage status; send a test email. |
-| **Profiles** | A **How it works** strip at the top shows the five steps (make a profile → make a plan → approve → schedule or run → read the digest) and marks, for the picked profile, which are done and which comes next. See every profile with its cadence, plan status, last and next run. Make a profile by chat with the profile assistant ("Track cloud-hosted personal agents like Perplexity Computer. Weekly.") or the form. Click **Make plan**, review the terms per source and the feed list, **Approve**. Turn the schedule on or off, or **Run now**. |
+| **Profiles** | One profile at a time through four steps, shown as a **How it works** strip that marks what is done and opens the next step's panel (click any step to open it): **Profile** (make one with the profile assistant or the form, or change the picked one), **Plan** (the Retrieval Planner proposes search terms and qualifiers per source and the feed list; edit any of them, then **Approve plan**; edits pass the same checks as the planner's output, and the plan says whether the AI, the rule-based fallback or you wrote it), **Schedule or run** (schedule on or off, **Run now**), **Digest** (the profile's digests). |
 | **Digests** | Pick a profile and a digest. Click a citation number to see the cited chunk and a link to the original. Rate bullets and items as relevant, not relevant or noise. |
 | **Review** | Decide held cases: approve, edit (the edit must pass the output check again) or reject a held digest; keep or remove a one-source "new best" claim; approve or drop a held-back chunk. |
 | **Runs** | Watch a run stage by stage; past runs with status and alerts; charts of LLM calls, tokens, run time, escalation rate and source failures; each run report. |
