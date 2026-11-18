@@ -302,3 +302,24 @@ def test_reused_result_without_requests_says_so(keys):
                     [dr.SourceCheck("arxiv", status="empty", reused=True, checked_at="2026-11-18T10:00:00+00:00")],
                     status="done")
     assert "not recorded for this earlier result" in str(dry_view(old))
+
+
+def test_on_topic_appears_per_source_while_the_dry_run_is_going(keys):
+    """Each source's on-topic estimate is ready as soon as it finishes, not after the last source."""
+    fake = Embedder(mode="fake", backend=hashing_embed)
+    p = make_profile(sources=["arxiv", "hackernews"])
+    plan = make_plan(p, use_llm=False)
+    progress = dr.DryRun(p.id, *dr.run_window(p)[:2], True, dr.plan_checks(p, plan, rerun_all=True))
+    seen = {}
+    inner = clients()
+
+    class Watch:
+        name = "hackernews"
+
+        def harvest(self, ctx):
+            seen["arxiv_on_topic"] = progress.sources[0].on_topic  # arxiv has finished; hackernews is running
+            return inner["hackernews"].harvest(ctx)
+
+    dr.dry_run(p, plan, clients={"arxiv": inner["arxiv"], "hackernews": Watch()}, embedder=fake, progress=progress)
+    assert seen["arxiv_on_topic"] is not None
+    assert progress.sources[1].on_topic is not None

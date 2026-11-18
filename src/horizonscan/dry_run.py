@@ -187,17 +187,40 @@ def later_steps() -> list[str]:
     ]
 
 
-def _on_topic(items: list[Item], profile: Profile, embedder) -> tuple[dict[str, float], float]:
-    from .retrieval.planner import topic_query
+class TopicScorer:
+    """Scores one source's items against the topic as soon as that source finishes.
 
-    gate = float(get_config().retrieval["relevance_gate"])
-    if not items:
-        return {}, gate
-    texts = [f"{i.title}. {i.summary}"[:2000] for i in items]
-    q = embedder.embed_query(topic_query(profile))
-    docs = embedder.embed_documents(texts)
-    sims = np.asarray(docs) @ np.asarray(q)
-    return {i.item_id: float(s) for i, s in zip(items, sims)}, gate
+    The topic text is embedded once, on first use. Without a Gemini key (and no embedder given) it does
+    nothing; after an error it stops trying and says why once.
+    """
+
+    def __init__(self, profile: Profile, embedder=None):
+        self.profile, self.embedder = profile, embedder
+        self.enabled = embedder is not None or bool(get_secret("GEMINI_API_KEY"))
+        self.error = ""
+        self._q = None
+
+    def score(self, check: SourceCheck, items: list[Item], gate: float) -> None:
+        if not (self.enabled and items) or self.error:
+            return
+        from .embeddings import get_embedder
+        from .retrieval.planner import topic_query
+
+        try:
+            emb = self.embedder or get_embedder()
+            if self._q is None:
+                self._q = np.asarray(emb.embed_query(topic_query(self.profile)))
+            docs = np.asarray(emb.embed_documents([f"{i.title}. {i.summary}"[:2000] for i in items]))
+        except Exception as exc:  # noqa: BLE001 - the estimate is optional
+            self.error = type(exc).__name__
+            return
+        sims = {i.item_id: float(s) for i, s in zip(items, docs @ self._q)}
+        ranked = sorted(items, key=lambda i: -sims[i.item_id])
+        listed = lambda i: {"title": i.title, "url": i.url, "similarity": round(sims[i.item_id], 2)}  # noqa: E731
+        check.on_topic = sum(1 for i in items if sims[i.item_id] >= gate)
+        check.on_topic_items = [listed(i) for i in ranked if sims[i.item_id] >= gate][:MAX_LISTED]
+        check.off_topic_items = [listed(i) for i in ranked if sims[i.item_id] < gate][:MAX_LISTED]
+        check.samples = [listed(i) for i in ranked[:3]]
 
 
 def dry_run(profile: Profile, plan: SearchPlan, clients: dict | None = None, embedder=None,
@@ -229,7 +252,6 @@ def dry_run(profile: Profile, plan: SearchPlan, clients: dict | None = None, emb
 
 
 def _harvest(profile: Profile, plan: SearchPlan, out: DryRun, clients: dict | None, embedder) -> None:
-    from .embeddings import get_embedder
     from .ingestion.worker import IngestResult, Worker
     from .retrieval.store import VectorStore
 
@@ -244,7 +266,7 @@ def _harvest(profile: Profile, plan: SearchPlan, out: DryRun, clients: dict | No
                 worker = Worker(storage=scratch, store=VectorStore(Path(tmp) / "chroma"),
                                 embedder=embedder, clients=clients)
                 run = Run(profile_id=profile.id, window_start=start, window_end=end, status="running")
-                items: list[Item] = []
+                scorer = TopicScorer(profile, embedder)
                 for source in profile.sources:  # one source at a time, so the page can show progress
                     check = by_source[source]
                     if check.reused:
@@ -275,33 +297,12 @@ def _harvest(profile: Profile, plan: SearchPlan, out: DryRun, clients: dict | No
                         check.status = "ok" if got else "empty"
                         check.samples = [{"title": i.title, "url": i.url} for i in got[:3]]
                         check.item_list = [{"title": i.title, "url": i.url} for i in got[:MAX_LISTED]]
-                    items.extend(got)
-                try:
-                    if not items:
-                        pass
-                    elif embedder is not None or get_secret("GEMINI_API_KEY"):
-                        sims, _ = _on_topic(items, profile, embedder or get_embedder())
-                        for check in out.sources:
-                            if check.reused:
-                                continue
-                            mine = [i for i in items if i.source == check.source]
-                            if mine:
-                                check.on_topic = sum(1 for i in mine if sims.get(i.item_id, 0) >= out.gate)
-                                ranked = sorted(mine, key=lambda i: -sims.get(i.item_id, 0))
-                                listed = lambda i: {"title": i.title, "url": i.url,  # noqa: E731
-                                                    "similarity": round(sims.get(i.item_id, 0), 2)}
-                                check.on_topic_items = [listed(i) for i in ranked
-                                                        if sims.get(i.item_id, 0) >= out.gate][:MAX_LISTED]
-                                check.off_topic_items = [listed(i) for i in ranked
-                                                         if sims.get(i.item_id, 0) < out.gate][:MAX_LISTED]
-                                ranked = ranked[:3]
-                                check.samples = [{"title": i.title, "url": i.url,
-                                                  "similarity": round(sims.get(i.item_id, 0), 2)} for i in ranked]
-                    else:
-                        out.checks.append(("warn", "No Gemini key, so the dry run cannot estimate how many results "
-                                                   "are on the topic."))
-                except Exception as exc:  # noqa: BLE001 - the estimate is optional
-                    out.checks.append(("warn", f"Could not estimate relevance: {type(exc).__name__}."))
+                    scorer.score(check, got, out.gate)  # on topic, per source, as soon as it is done
+                if not scorer.enabled:
+                    out.checks.append(("warn", "No Gemini key, so the dry run cannot estimate how many results "
+                                               "are on the topic."))
+                elif scorer.error:
+                    out.checks.append(("warn", f"Could not estimate relevance: {scorer.error}."))
         finally:
             scratch.conn.close()
 
