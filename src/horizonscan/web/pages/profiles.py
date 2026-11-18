@@ -426,9 +426,26 @@ def schedule_view(p, ps: str):
         html.P(["Last run: ", _fmt(runs[-1].started_at) + f" ({runs[-1].status})" if runs else "never",
                 " · ", dcc.Link("all runs", href="/runs")]),
         html.P(f"A run is {busy.status} now." if busy else "", className="warn") if busy else None,
+        resume_offer(runs[-1] if runs else None, busy, st),
         html.P("The schedule runs the profile every day or week (change the cadence in the profile). Run now starts "
                "one run straight away; it waits if a run is already going.", className="muted"),
     ])
+
+
+def resume_offer(last, busy, st):
+    """When the last run failed: a button to resume it instead of starting over."""
+    from ... import checkpoint as checkpoints
+    from .runs import RESUME_HELP
+
+    if last is None or busy or not checkpoints.can_resume(last, st):
+        return None
+    why = (last.error or "").split("\n")[0][:160]
+    return html.Div(className="card warn-card", style={"marginTop": "8px"}, children=[
+        html.P(["The last run failed", f": {why}" if why else ".",
+                " After fixing the problem, resume it to skip the sources it already searched, or press Run now "
+                "to start over."]),
+        html.Button("Resume the failed run", id={"type": "resume-last", "run": last.run_id}, className="btn primary",
+                    title=RESUME_HELP)])
 
 
 def digest_view(p):
@@ -875,6 +892,23 @@ def register(app):
             return msg, tick + 1, profile_table()
         except (FileNotFoundError, ValueError) as exc:
             return html.Span(str(exc), className="bad"), no_update, no_update
+
+    @app.callback(Output("action-result", "children", allow_duplicate=True),
+                  Output("tick", "data", allow_duplicate=True),
+                  Input({"type": "resume-last", "run": ALL}, "n_clicks"), State("tick", "data"),
+                  prevent_initial_call=True)
+    def resume_last(_clicks, tick):
+        from ...runner import CannotResume, resume_run
+
+        trig, clicks = ctx.triggered_id, ctx.triggered[0]["value"] if ctx.triggered else None
+        if not clicks or not isinstance(trig, dict):
+            return no_update, no_update
+        try:
+            run = resume_run(trig["run"])
+        except CannotResume as exc:
+            return html.Span(str(exc), className="warn"), no_update
+        return html.Span([f"Resuming as run {run.run_id}; sources the failed run already searched are skipped. ",
+                          dcc.Link("Watch it on the Runs page", href="/runs"), "."], className="ok"), (tick or 0) + 1
 
     @app.callback(Output("pick-profile", "value", allow_duplicate=True), Output("chat-store", "data", allow_duplicate=True),
                   Output("chat-log", "children", allow_duplicate=True), Output("draft-yaml", "value", allow_duplicate=True),

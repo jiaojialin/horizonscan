@@ -17,6 +17,7 @@ from ..config import get_config, source_available
 from ..embeddings import Embedder, get_embedder
 from ..observability.alerts import alert
 from ..observability.trace import timed, trace
+from ..checkpoint import HOPS, Checkpoint
 from ..schemas import Chunk, Item, Profile, ReviewCase, Run, SearchPlan
 from ..storage import Storage, get_storage
 from ..retrieval.store import VectorStore, get_store
@@ -44,6 +45,7 @@ class IngestResult:
     item_counts: dict[str, int] = field(default_factory=dict)
     expanded: list[str] = field(default_factory=list)
     abstract_only: list[str] = field(default_factory=list)
+    reused_sources: dict[str, str] = field(default_factory=dict)  # source -> run whose saved result was used
 
 
 class Worker:
@@ -60,7 +62,9 @@ class Worker:
     # ------------------------------------------------------------ harvest
 
     def harvest(self, profile: Profile, plan: SearchPlan, run: Run, window_start: datetime,
-                window_end: datetime, result: IngestResult) -> list[Item]:
+                window_end: datetime, result: IngestResult, checkpoint: Checkpoint | None = None) -> list[Item]:
+        """Search each source. With a checkpoint, a source saved with the same search is read from it instead,
+        and each source that returns is saved there at once."""
         fetcher = PoliteFetcher(self.storage, run.run_id)
         ctx = HarvestContext(profile=profile, plan=plan, window_start=window_start, window_end=window_end,
                              run_id=run.run_id, storage=self.storage, fetcher=fetcher,
@@ -69,6 +73,18 @@ class Worker:
         for source in profile.sources:
             client = self.clients.get(source)
             if client is None:
+                continue
+            saved = checkpoint.items_for(source, plan) if checkpoint else None
+            if saved is not None:
+                got, expanded, origin = saved
+                result.reused_sources[source] = origin
+                result.item_counts[source] = len(got)
+                if expanded:
+                    result.expanded.append(source)
+                trace(run.run_id, "harvest", "worker", storage=self.storage,
+                      detail=f"{source}: {len(got)} items, saved by run {origin} (not searched again)",
+                      output_ids=[i.item_id for i in got][:200])
+                items.extend(got)
                 continue
             if self.check_source_keys and not source_available(source):
                 result.skipped_sources.append(source)
@@ -89,6 +105,8 @@ class Worker:
                 result.item_counts[source] = len(got)
                 tr["detail"] = f"{source}: {len(got)} items{' (expanded)' if expanded else ''}"
                 tr["output_ids"] = [i.item_id for i in got][:200]
+            if checkpoint:
+                checkpoint.save_source(source, plan, got, expanded)
             items.extend(got)
 
         papers = [i for i in items if i.source_type == "paper"]
@@ -96,7 +114,16 @@ class Worker:
         # Hops need the real Semantic Scholar client; injected offline clients (tests, replay) never reach it.
         if isinstance(s2, SemanticScholarClient) and "semantic_scholar" in profile.sources \
                 and len(papers) < int(get_config().ingestion["sparse_threshold"]) * 3:
-            hops = citation_hops(papers, ctx, s2)
+            saved = checkpoint.items_for(HOPS, plan) if checkpoint else None
+            # Hops depend on the papers found, so a saved result only counts if no paper source was searched again.
+            if saved is not None and not any(s for s in profile.sources if s not in result.reused_sources
+                                             and s in self.clients and result.item_counts.get(s)):
+                hops, _, origin = saved
+                result.reused_sources[HOPS] = origin
+            else:
+                hops = citation_hops(papers, ctx, s2)
+                if checkpoint:
+                    checkpoint.save_source(HOPS, plan, hops)
             result.item_counts["citation_hops"] = len(hops)
             trace(run.run_id, "citation_hops", "worker", detail=f"{len(hops)} items from citation hops")
             items.extend(hops)
@@ -105,23 +132,32 @@ class Worker:
     # ------------------------------------------------------------ full ingest
 
     def ingest(self, profile: Profile, plan: SearchPlan, run: Run, window_start: datetime,
-               window_end: datetime) -> IngestResult:
+               window_end: datetime, checkpoint: Checkpoint | None = None,
+               own_runs: set[str] | None = None) -> IngestResult:
+        """Harvest and store. own_runs are the failed runs this one resumes: items they stored are kept."""
         result = IngestResult()
-        harvested = self.harvest(profile, plan, run, window_start, window_end, result)
-        result = self.process(harvested, profile, run, result)
-        # Items whose held-back chunk the user approved since the last run join this run.
+        harvested = self.harvest(profile, plan, run, window_start, window_end, result, checkpoint)
+        # Items whose held-back chunk the user approved since the last run join this run. They are saved in
+        # the checkpoint first, so a resumed run still has them after the shared list is cleared.
         key = f"released:{profile.id}"
-        released = [i for i in (self.storage.kv_get(key, []) or []) if i not in result.new_item_ids]
-        if released:
-            result.new_item_ids += released
+        released = list(self.storage.kv_get(key, []) or [])
+        if checkpoint:
+            if released:
+                checkpoint.save_released(released)
+                self.storage.kv_set(key, [])
+            released = checkpoint.released
+        result = self.process(harvested, profile, run, result, own_runs=own_runs)
+        result.new_item_ids += [i for i in released if i not in result.new_item_ids]
+        if not checkpoint and released:
             self.storage.kv_set(key, [])
         return result
 
     def process(self, harvested: list[Item], profile: Profile, run: Run,
-                result: IngestResult | None = None) -> IngestResult:
+                result: IngestResult | None = None, own_runs: set[str] | None = None) -> IngestResult:
         """Dedup, link, parse, hold back, chunk, embed and store. Used by harvests and follow-ups."""
         result = result or IngestResult()
         harvested = merge_by_id(harvested)
+        own_runs = (own_runs or set()) | {run.run_id}
 
         # Duplicate removal by ID: items this profile has seen before add nothing.
         fresh: list[Item] = []
@@ -129,7 +165,9 @@ class Worker:
         for item in harvested:
             stored = self.storage.get(Item, item.item_id)
             if stored is not None:
-                if profile.id in stored.profile_runs:
+                # Seen by an earlier run of this profile: a duplicate. Stored by this run or a failed run it
+                # resumes: kept, with the chunks already stored (nothing is parsed or embedded again).
+                if profile.id in stored.profile_runs and stored.profile_runs[profile.id] not in own_runs:
                     result.duplicates += 1
                     continue
                 stored.profile_runs[profile.id] = run.run_id
