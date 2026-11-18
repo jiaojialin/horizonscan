@@ -154,8 +154,6 @@ web:
   port: 8050
 
 paths:
-  data_dir: data
-  profiles_dir: profiles
   eval_dir: eval
 
 default_feeds:

@@ -3,8 +3,11 @@
 .env.*
 !.env.example
 
-# Runtime data
+# Runtime data (now kept outside the project; these cover copies left by older versions)
 data/
+profiles/*.yaml
+!profiles/example.yaml
+profiles/MOVED.txt
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm

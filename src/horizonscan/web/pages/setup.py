@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dash import ALL, Input, Output, State, dcc, html
 
+from ...locations import app_home
 from ...config import (ALL_SOURCES, KEYS, SMTP_KEYS, SOURCE_KEYS, key_status, missing_required_keys, save_secrets,
                        source_available, store_label)
 from ...schemas import Chunk, Item, Run
@@ -58,6 +59,8 @@ def layout(_search: str = ""):
         html.P("Keys are stored outside the HorizonScan folder, so they survive new versions and re-installs, "
                "and are shown here only by their last 4 characters.", className="lede"),
         html.P(["Stored in: ", html.B(store_label())], className="muted"),
+        html.P(["Profiles and run history are kept in: ", html.B(str(app_home())),
+                " (outside the HorizonScan folder, so they also survive re-installs)."], className="muted"),
         html.Div(className="notice", children=f"Runs are blocked until these keys are set: {', '.join(missing)}.")
         if missing else None,
         html.Div(className="card", children=[

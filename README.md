@@ -109,8 +109,18 @@ You type no commands and no IDs. Everything is a page, a list or a button.
 | **Runs** | Watch a run stage by stage; past runs with status and alerts; charts of LLM calls, tokens, run time, escalation rate and source failures; each run report. |
 | **Evaluation** | **Run evaluation** (section below), **Replay** the recorded evaluation with no keys, label claims and branches, see the results table. |
 
-A topic profile is a YAML file in `profiles/` (see [`profiles/example.yaml`](profiles/example.yaml)). Each run
-writes `data/digests/<profile>/<date>-<run>/digest.md` and `report.html`.
+**Where profiles and run data live.** Like the keys, they are kept outside the project folder, in a per-user
+app folder: `~/Library/Application Support/horizonscan` on macOS, `~/.local/share/horizonscan` on Linux
+(`$XDG_DATA_HOME`), `%LOCALAPPDATA%\horizonscan` on Windows. Inside it, `profiles/` holds one YAML file per
+topic profile (see [`profiles/example.yaml`](profiles/example.yaml) in the repo for the format) and `data/`
+holds the SQLite database (runs, feedback, learned preferences, review queue, traces), the vector index,
+and each run's `digests/<profile>/<date>-<run>/digest.md` and `report.html`. So a `git pull`, a new
+download, a re-install or deleting the project folder keeps every profile and digest. The Setup page shows
+the folder. `HORIZONSCAN_HOME` moves it; `HORIZONSCAN_DATA` and `HORIZONSCAN_PROFILES` move one part each.
+
+Older versions kept `data/` and `profiles/` inside the project. The first start of this version copies them
+to the app folder (never overwriting anything already there), points saved digests at their new files,
+and leaves the originals with a `MOVED.txt` note, as a backup you can delete.
 
 ## Evaluation
 
@@ -191,8 +201,9 @@ are often missed. Preference weights are simple per-feed and per-theme weights, 
 ```
 start.sh / start.command / start.bat   double-click start files
 config.yaml                            every threshold, budget and model name
-profiles/                              one YAML file per topic profile
+profiles/example.yaml                  the starter profile (your profiles live in the app folder)
 src/horizonscan/
+  locations.py                         the app folder for profiles and data, and the one-time move
   cli.py                               entry point (web, run, plan, check-feeds, eval)
   config.py  schemas.py  storage.py    settings and secrets, Pydantic records, SQLite
   llm.py  embeddings.py                the one LLM wrapper and the embedder (budgets, traces, record/replay)
