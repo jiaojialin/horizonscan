@@ -80,12 +80,28 @@ def _profile_options():
     return [{"label": f"{p.name} ({p.id})", "value": p.id} for p in profiles]
 
 
+WELCOME = ("Hi! Tell me in plain words what you want HorizonScan to watch, and I will draft a profile for you. "
+           "For example: \"Track cloud-hosted personal agents like Perplexity Computer and Gemini Spark. Compare "
+           "tasks and prices. Weekly. Email me@example.com\". Nothing is saved until you click Save below the draft.")
+
+
+def _bubble(role: str, content):
+    who = "You" if role == "user" else "Profile assistant"
+    return html.Div(className=f"msg {role}", children=[html.Div(who, className="who"), html.Div(content)])
+
+
+def _shown(m: dict) -> str:
+    """The draft YAML is in the Draft box below, so the chat shows only the assistant's sentence."""
+    text = m["content"]
+    if m["role"] == "assistant" and "\n\nDraft:\n" in text:
+        return text.split("\n\nDraft:\n", 1)[0] + "\n\n(Draft updated in the Draft (YAML) box below.)"
+    if m["role"] == "assistant" and text.startswith("Current profile:\n"):
+        return "Here is the current profile, in the Draft (YAML) box below. What would you like to change?"
+    return text
+
+
 def chat_view(messages: list[dict]):
-    if not messages:
-        return html.P("Describe the topic in plain words, for example: \"Track cloud-hosted personal agents like "
-                      "Perplexity Computer and Gemini Spark. Compare tasks and prices. Weekly. Email me@example.com\"",
-                      className="muted")
-    return [html.Div(m["content"], className=f"msg {m['role']}") for m in messages]
+    return [_bubble("assistant", WELCOME)] + [_bubble(m["role"], _shown(m)) for m in messages]
 
 
 def form_fields():
@@ -135,13 +151,18 @@ def layout(_search: str = ""):
             html.H2("Make or change a profile", style={"marginTop": 0}),
             dcc.Tabs(id="make-tabs", value="chat", children=[
                 dcc.Tab(label="Profile assistant", value="chat", children=[
-                    html.Div(id="chat-log", className="chat", style={"marginTop": "10px"}, children=chat_view([])),
-                    html.Div(className="row", style={"marginTop": "8px"}, children=[
-                        dcc.Textarea(id="chat-input", className="grow", style={"height": "60px"},
-                                     placeholder="Describe the topic, or ask for a change (\"drop YouTube\")"),
-                        html.Button("Send", id="chat-send", className="btn primary"),
-                        html.Button("New chat", id="chat-reset", className="btn")]),
-                    dcc.Loading(html.Div(id="chat-notes", className="muted")),
+                    html.P("Chat with the assistant to draft a profile, or to change one (pick it above and "
+                           "click Edit). It drafts the YAML below; you save it.", className="muted",
+                           style={"margin": "10px 0 6px"}),
+                    html.Div(id="chat-log", className="chat", children=chat_view([])),
+                    html.Div(className="chat-compose", children=[
+                        dcc.Textarea(id="chat-input", className="grow",
+                                     placeholder="Type your message to the assistant, e.g. \"Track open-weight "
+                                                 "coding models. Weekly.\" or \"drop YouTube\""),
+                        html.Div(className="chat-buttons", children=[
+                            html.Button("Send", id="chat-send", className="btn primary"),
+                            html.Button("New chat", id="chat-reset", className="btn")])]),
+                    html.Div(id="chat-notes", className="chat-status"),
                 ]),
                 dcc.Tab(label="Form", value="form", children=[form_fields()]),
             ]),
@@ -165,6 +186,51 @@ def _check_view(text: str):
         return html.Span(f"Profile check passed: {res.profile.id}", className="ok")
     return html.Div([html.Span("Profile check failed. This draft cannot be saved:", className="bad"),
                      html.Ul([html.Li(e) for e in res.errors])])
+
+
+def chat_status(state, sent: bool):
+    """One clear line under the chat after each Send: what happened and what to do next."""
+    if not sent:  # nothing reached the assistant (missing key, reply limit, budget)
+        note = " ".join(state.notes)
+        extra = [" ", dcc.Link("Open Setup", href="/")] if "ANTHROPIC_API_KEY" in note else []
+        return html.Div(className="notice", children=[html.B("Not sent. "), note, *extra,
+                                                      " Your message is still in the box."])
+    last = state.messages[-1]["content"] if state.messages else ""
+    notes = [html.Div(n, className="muted") for n in state.notes]
+    if last.startswith("(The assistant could not reply"):
+        return html.Div([html.Span("The assistant could not reply. ", className="bad"),
+                         "Try Send again, or use the Form tab.", *notes])
+    if state.check is not None and state.draft_yaml and "\n\nDraft:\n" in last:
+        if state.check.ok:
+            pid = state.check.profile.id
+            return html.Div([html.Span(f"Draft ready: {pid}. ", className="ok"),
+                             "It passed profile check but is not saved yet. Review the YAML below, then click ",
+                             html.B("Save"), ". Or ask for a change here.", *notes])
+        return html.Div([html.Span("Draft made, but it fails profile check, so it cannot be saved yet. ",
+                                   className="warn"), "See the errors below the YAML; ask for a fix or edit it.",
+                         *notes])
+    return html.Div([html.Span("The assistant has a question. ", className="warn"),
+                     "Answer it in the box above and click Send.", *notes])
+
+
+def chat_turn(trigger, text, data):
+    """The Send / New chat callback body: (store, chat log, status, draft YAML, input value, Send disabled)."""
+    from ... import profile_assistant as pa
+
+    if trigger == "chat-reset":
+        return {"messages": [], "calls": 0, "draft": ""}, chat_view([]), "", no_update, "", False
+    if not text or not text.strip():
+        return (no_update, chat_view(data["messages"]), html.Span("Type a message first.", className="warn"),
+                no_update, no_update, False)
+    state = pa.ChatState(messages=list(data["messages"]), calls=data["calls"], draft_yaml=data["draft"])
+    before = len(state.messages)
+    state = pa.reply(state, text.strip())
+    sent = len(state.messages) > before and state.messages[-1]["role"] == "assistant"
+    if not sent:  # keep the chat as it was and the text in the box, so Send can simply be pressed again
+        return no_update, chat_view(data["messages"]), chat_status(state, False), no_update, no_update, False
+    new = {"messages": state.messages, "calls": state.calls, "draft": state.draft_yaml}
+    return (new, chat_view(state.messages), chat_status(state, True),
+            state.draft_yaml or no_update, "", False)
 
 
 def register(app):
@@ -207,24 +273,44 @@ def register(app):
             msg = html.Span(str(exc), className="bad")
         return msg, plan_view(pid), profile_table()
 
+    # Show the user's message and a "Thinking" line at once, in the browser; the reply replaces them.
+    app.clientside_callback(
+        """
+        function(n, text, data) {
+            const nu = window.dash_clientside.no_update;
+            if (!n || !text || !text.trim()) { return [nu, nu]; }
+            const div = (cls, children) => ({type: 'Div', namespace: 'dash_html_components',
+                props: {className: cls, children: children}});
+            // Keep what is already shown and add the new message plus a Thinking line.
+            const log = Array.from(document.querySelectorAll('#chat-log > .msg')).map(el => div(el.className,
+                [div('who', el.querySelector('.who').innerText), div('', el.lastChild.innerText)]));
+            log.push(div('msg user', [div('who', 'You'), div('', text.trim())]));
+            log.push(div('msg assistant thinking', [div('who', 'Profile assistant'),
+                div('', 'Thinking… (usually 10 to 30 seconds)')]));
+            return [log, true];
+        }
+        """,
+        Output("chat-log", "children", allow_duplicate=True), Output("chat-send", "disabled", allow_duplicate=True),
+        Input("chat-send", "n_clicks"), State("chat-input", "value"), State("chat-store", "data"),
+        prevent_initial_call=True)
+
+    # Keep the newest message in view.
+    app.clientside_callback(
+        """
+        function(children) {
+            setTimeout(() => { const el = document.getElementById('chat-log'); if (el) el.scrollTop = el.scrollHeight; }, 50);
+            return window.dash_clientside.no_update;
+        }
+        """,
+        Output("chat-log", "className"), Input("chat-log", "children"), prevent_initial_call=True)
+
     @app.callback(Output("chat-store", "data"), Output("chat-log", "children"), Output("chat-notes", "children"),
                   Output("draft-yaml", "value", allow_duplicate=True), Output("chat-input", "value"),
+                  Output("chat-send", "disabled"),
                   Input("chat-send", "n_clicks"), Input("chat-reset", "n_clicks"),
                   State("chat-input", "value"), State("chat-store", "data"), prevent_initial_call=True)
     def chat(_s, _r, text, data):
-        from ... import profile_assistant as pa
-
-        if ctx.triggered_id == "chat-reset":
-            return {"messages": [], "calls": 0, "draft": ""}, chat_view([]), "", no_update, ""
-        if not text or not text.strip():
-            return no_update, no_update, "Type a message first.", no_update, no_update
-        state = pa.ChatState(messages=data["messages"], calls=data["calls"], draft_yaml=data["draft"])
-        state = pa.reply(state, text.strip())
-        notes = " ".join(state.notes)
-        if state.check is not None and not state.check.ok:
-            notes += " The draft fails profile check; see below."
-        new = {"messages": state.messages, "calls": state.calls, "draft": state.draft_yaml}
-        return new, chat_view(state.messages), notes, state.draft_yaml or no_update, ""
+        return chat_turn(ctx.triggered_id, text, data)
 
     @app.callback(Output("draft-yaml", "value", allow_duplicate=True), Output("chat-store", "data", allow_duplicate=True),
                   Output("chat-log", "children", allow_duplicate=True), Output("make-tabs", "value"),

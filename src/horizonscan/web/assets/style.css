@@ -74,7 +74,7 @@ label { font-size: .85rem; color: var(--muted); display: block; margin: 8px 0 3p
 .chip { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--chip); font-size: .8rem; margin-right: 4px; }
 .status-delivered { color: var(--ok); } .status-held_for_review, .status-fallback { color: var(--warn); }
 .status-failed, .status-rejected { color: var(--bad); } .status-running, .status-queued { color: var(--accent); }
-.chat { max-height: 420px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: var(--bg); }
+.chat { min-height: 280px; max-height: 560px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px 10px 0 0; padding: 10px 12px; background: var(--bg); }
 .msg { padding: 7px 10px; border-radius: 8px; margin: 6px 0; white-space: pre-wrap; font-size: .9rem; }
 .msg.user { background: var(--chip); margin-left: 15%; }
 .msg.assistant { background: var(--panel); border: 1px solid var(--line); margin-right: 10%; }
@@ -101,3 +101,13 @@ pre { padding: 10px; overflow-x: auto; font-size: .82rem; white-space: pre-wrap;
 .key-save { gap: 6px; flex-wrap: nowrap; align-items: center; }
 .key-save input { min-width: 14rem; }
 .nowrap { white-space: nowrap; }
+.msg.thinking { color: var(--muted); font-style: italic; }
+.chat-status { margin-top: 8px; }
+.chat-status .notice { margin: 0; }
+.msg .who { font-size: .72rem; font-weight: 600; color: var(--muted); margin-bottom: 2px; text-transform: uppercase; letter-spacing: .03em; }
+.chat-compose { display: flex; gap: 8px; align-items: stretch; border: 1px solid var(--line); border-top: none;
+  border-radius: 0 0 10px 10px; padding: 8px; background: var(--panel); }
+.chat-compose textarea { height: 72px; resize: vertical; }
+.chat-buttons { display: flex; flex-direction: column; gap: 6px; }
+/* Checkbox and radio labels follow the page text colour (they were dark on dark). */
+html body .dash-checklist label, html body .dash-radioitems label, html body label:has(> input[type=checkbox]) { color: var(--fg); }

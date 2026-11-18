@@ -208,3 +208,65 @@ def test_setup_test_email_needs_smtp(monkeypatch):
     assert "Enter an address" in str(setup.test_email_message(None, "skipped: no address"))
     refused = str(setup.test_email_message("a@b.c", "error: (535, 'bad credentials')"))
     assert "Check the host, port, user and password" in refused and "bad credentials" in refused
+
+
+def _chat_text(component) -> str:
+    return str(component)
+
+
+def test_assistant_chat_says_what_happened(fake_llm):
+    """Every Send ends with a status line: a question, a draft that is not saved yet, or why nothing was sent."""
+    from horizonscan.web.pages.profiles import chat_turn
+
+    empty = {"messages": [], "calls": 0, "draft": ""}
+    store, log, status, draft, box, disabled = chat_turn("chat-send", "Track cloud agents. Weekly.", empty)
+    assert "has a question" in _chat_text(status) and "email" in _chat_text(log).lower()
+    assert box == "" and disabled is False
+
+    store, log, status, draft, box, _ = chat_turn("chat-send", "Send to me@example.com", store)
+    text = _chat_text(status)
+    assert "Draft ready: cloud-agents" in text and "not saved yet" in text and "Save" in text
+    assert "id: cloud-agents" in draft and len(store["messages"]) == 4
+
+
+def test_assistant_chat_without_key_keeps_the_message(monkeypatch):
+    from dash import no_update
+
+    from horizonscan import llm
+    from horizonscan.web.pages.profiles import chat_turn
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    llm.set_llm(llm.LLM(mode="live"))
+    earlier = {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "Which topic?"}],
+               "calls": 1, "draft": ""}
+    store, log, status, draft, box, disabled = chat_turn("chat-send", "Track cloud agents", earlier)
+    text = _chat_text(status)
+    assert "Not sent" in text and "ANTHROPIC_API_KEY" in text and "Open Setup" in text
+    assert "still in the box" in text
+    assert box is no_update and store is no_update and draft is no_update  # nothing lost, nothing half-saved
+    assert "Which topic?" in _chat_text(log) and "Track cloud agents" not in _chat_text(log)
+    assert disabled is False
+
+
+def test_assistant_chat_failed_reply(fake_llm, monkeypatch):
+    from horizonscan import profile_assistant as pa
+    from horizonscan.web.pages.profiles import chat_turn
+
+    def boom(*a, **k):
+        raise RuntimeError("overloaded")
+
+    monkeypatch.setattr(fake_llm, "call", boom)
+    _, log, status, *_ = chat_turn("chat-send", "Track agents, me@example.com", {"messages": [], "calls": 0,
+                                                                                 "draft": ""})
+    assert "could not reply" in _chat_text(status) and "overloaded" in _chat_text(log)
+    assert pa  # imported for the fixture's LLM
+
+
+def test_assistant_send_shows_message_at_once():
+    """A browser-side callback puts the user's message and a Thinking line in the chat before the reply."""
+    from horizonscan.web.app import create_app
+
+    app = create_app(start_scheduler=False)
+    js = [cb for cb in app.callback_map.values() if cb.get("clientside_function") or "chat-send.disabled" in str(cb)]
+    assert js
+    assert "Thinking" in app._inline_scripts[-1] or any("Thinking" in s for s in app._inline_scripts)
