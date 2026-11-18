@@ -85,3 +85,27 @@ def test_a_running_run_shows_done_current_and_waiting():
     page = str(live_view())
     assert "running now" in page and "so far" in page
     assert trace  # imported for completeness of the trace API
+
+
+def test_durations_show_decimals_under_a_second_and_whole_seconds_above():
+    from horizonscan.web.pages.runs import _dur
+
+    assert _dur(0.0213) == "0.02s" and _dur(0.001) == "<0.01s" and _dur(0.996) == "1.00s"
+    assert _dur(1.7) == "1s" and _dur(59.9) == "59s" and _dur(125) == "2m 05s" and _dur(None) == ""
+
+
+def test_the_running_stage_and_run_count_up_in_the_browser():
+    from horizonscan.web.pages import runs as runs_page
+
+    st = get_storage()
+    t0 = datetime.now(timezone.utc) - timedelta(seconds=75)
+    run = Run(profile_id="p", status="running", stage="harvest", started_at=t0)
+    st.put(run)
+    for i, s in enumerate(["check", "learn", "harvest"]):
+        st.put(TraceRecord(run_id=run.run_id, step="stage", agent="orchestrator", detail=s,
+                           created_at=t0 + timedelta(seconds=0.02 * i)))
+    page = str(live_view())
+    assert page.count("live-secs") == 2  # the running stage, and the run's total in the card head
+    assert "0.02s" in page  # check and learn: short stages keep their decimals
+    assert "running for" in page and "1m 1" in page
+    assert "padStart" in runs_page.TICK_JS
