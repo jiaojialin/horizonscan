@@ -49,6 +49,13 @@ NODES = {
               "Critic's score is low or a claim rests on one source."),
 }
 FLOW = list(NODES)
+# The LLM roles that work in each stage. The three agents of a run are the Retrieval Planner, the Thought
+# Generator and the Critic; the cluster labeler is a single fixed call per theme, not an agent.
+STAGE_ROLES = {"cluster": ["cluster_labeler"], "retrieve": ["retrieval_planner"],
+               "synthesize": ["thought_generator", "critic"]}
+ROLE_NAMES = {"cluster_labeler": "Theme labeler", "retrieval_planner": "Retrieval Planner",
+              "thought_generator": "Thought Generator", "critic": "Critic"}
+AGENT_ROLES = {"retrieval_planner", "thought_generator", "critic"}
 MODEL_NAMES = {"claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5",
                "claude-haiku-5-5": "Claude Haiku 5.5"}
 ENDED_EARLY = {"no_new_findings": "ended the run: no new findings", "fallback": "ended the run: fallback summary"}
@@ -78,7 +85,7 @@ def stage_timeline(run: Run, storage=None) -> list[dict]:
     out = []
     for i, stage in enumerate(FLOW):
         node = {"stage": stage, "kind": NODES[stage][0], "who": _who(stage), "help": NODES[stage][2],
-                "seconds": None, "llm_calls": 0, "tokens": 0, "note": ""}
+                "seconds": None, "llm_calls": 0, "tokens": 0, "note": "", "agents": {}}
         if stage not in starts:
             node["state"] = "waiting" if running else "skipped"
             out.append(node)
@@ -89,6 +96,8 @@ def stage_timeline(run: Run, storage=None) -> list[dict]:
         node["seconds"] = max(0, int((finish - begin).total_seconds()))
         calls = [t for t in traces if t.model and begin <= t.created_at < finish]
         node["llm_calls"] = len(calls)
+        for t in calls:
+            node["agents"][t.agent] = node["agents"].get(t.agent, 0) + 1
         node["tokens"] = sum(t.tokens_in + t.tokens_out for t in calls)
         if stage != last:
             node["state"] = "done"
@@ -130,15 +139,67 @@ def flow_view(run: Run, storage=None):
                 html.Span(n["stage"], className="flow-name"),
                 html.Span(n["kind"], className="flow-kind")]),
             html.Div(n["who"], className="flow-who"),
+            html.Div(className="flow-agents", children=[
+                html.Span(f"{ROLE_NAMES.get(r, r)}" + (f" · {n['agents'][r]}" if n["agents"].get(r) else ""),
+                          className="flow-agent" + (" is-agent" if r in AGENT_ROLES else ""),
+                          title=("An agent: it decides its own next step." if r in AGENT_ROLES else
+                                 "One fixed LLM call per theme; not an agent.") + " Number: its LLM calls so far.")
+                for r in STAGE_ROLES.get(n["stage"], [])]) if n["stage"] in STAGE_ROLES else None,
             html.Div(STATE_TEXT[n["state"]] + (f" · {' · '.join(stats)}" if stats else ""), className="flow-state"),
             html.Div(n["note"], className="flow-note") if n["note"] else None,
         ]))
     return html.Div([
         html.Div(className="flow", children=items),
         html.Div(className="flow-legend", children=[
-            html.Span("Agent", className="flow-kind kind-agent"), " LLM agents choose their own steps  ",
-            html.Span("Code + LLM", className="flow-kind kind-code"), " code with one LLM call per item  ",
-            html.Span("Code", className="flow-kind kind-code"), " deterministic. Hover a box for what it does."]),
+            html.Span("Agent", className="flow-kind kind-agent"),
+            " an LLM that decides its own next step (tools, retries, branches); a run has three: Retrieval "
+            "Planner, Thought Generator, Critic.  ",
+            html.Span("Code + LLM", className="flow-kind kind-code"),
+            " code that makes one fixed LLM call per item and decides nothing.  ",
+            html.Span("Code", className="flow-kind kind-code"), " deterministic, no LLM. Hover a box for what it does."]),
+    ])
+
+
+TOT_STATUS = {"selected": "selected", "kept": "kept", "passed": "passed, not chosen", "pruned": "pruned",
+              "scoring": "being scored"}
+
+
+def _tot_node(n):
+    from ...observability.tot import _score_line
+
+    chips = [html.Span(n.level, className="tot-level"),
+             html.Span(TOT_STATUS[n.status], className=f"tot-status {n.status}")]
+    if n.revived:
+        chips.append(html.Span("revived by backtrack", className="tot-status revived",
+                               title="Every branch at the next depth was pruned, so the search went back to "
+                                     "this one, the best pruned branch, and tried again from it."))
+    score = _score_line(n)
+    card = html.Div(className=f"tot-node {n.status}" + (" path" if n.on_path else ""), children=[
+        html.Div(chips),
+        html.Div(n.label or "(no text)", className="tot-label"),
+        html.Div(score, className="tot-score", title="Critic scores: F factuality (weight 0.5), C completeness "
+                                                      "(0.3), L logical flow (0.2), and the weighted total")
+        if score else None,
+        html.Div(n.reason, className="tot-reason") if n.reason else None,
+    ])
+    kids = [html.Li(_tot_node(c)) for c in n.children]
+    return [card, html.Ul(kids, className="tot-tree")] if kids else [card]
+
+
+def tot_view(run: Run, storage=None):
+    """The Tree-of-Thought search of a run: every outline, mapping and draft, scored, kept or pruned."""
+    from ...observability.tot import tot_tree
+
+    tree = tot_tree(run.run_id, storage)
+    if tree.empty:
+        return None
+    return html.Div(className="tot", children=[
+        html.H3("Tree-of-Thought search (inside synthesize)", style={"margin": "14px 0 4px"}),
+        html.P([tree.summary(), ". The Thought Generator proposes outlines, then evidence mappings, then drafts; "
+                "the Critic scores each one (F factuality, C completeness, L logical flow → total). Below ",
+                html.B(f"{tree.threshold:.2f}"), " is pruned, and the beam keeps the best ", html.B(str(tree.beam)),
+                " at each depth. The green path leads to the selected draft."], className="muted"),
+        html.Ul([html.Li(_tot_node(r)) for r in tree.roots], className="tot-tree root"),
     ])
 
 
@@ -153,6 +214,7 @@ def _run_card(r: Run, title: str | None = None):
         html.Div(title, className="muted", style={"marginBottom": "4px"}) if title else None,
         html.Div(className="row", children=head),
         html.Div(style={"marginTop": "10px"}, children=flow_view(r, st)),
+        tot_view(r, st),
     ])
 
 
