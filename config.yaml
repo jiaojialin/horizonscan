@@ -97,6 +97,19 @@ ingestion:
   anthropic_first_run_pages: 25    # first run has no previous sitemap to diff against
   hf_min_likes: 3                  # drops throwaway models that only match the search term
 
+http:
+  max_retries: 4                   # retries for 429, 5xx, timeouts and connection errors
+  backoff_base_seconds: 2.0        # equal jitter: wait base*2**attempt/2, plus up to as much again at random
+  backoff_max_seconds: 60
+  retry_after_max_seconds: 120     # a server's Retry-After is honoured up to this
+
+semantic_scholar:
+  interval_with_key_seconds: 1.1   # the key's dedicated limit is 1 request per second
+  interval_without_key_seconds: 3.0  # the shared unauthenticated pool returns 429 often
+  max_requests_per_run: 60         # covers search, query expansion and citation hops
+  breaker_failures: 5              # consecutive overload failures that open the circuit
+  breaker_cooldown_minutes: 30
+
 parsing:
   max_html_papers_per_run: 20      # arXiv asks for 15 s between requests (robots.txt Crawl-delay)
   max_docling_per_run: 5

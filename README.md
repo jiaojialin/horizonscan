@@ -177,6 +177,12 @@ are often missed. Preference weights are simple per-feed and per-theme weights, 
   placeholders, and the zero-width joiner inside emoji. The check now matches imperative forms ("reveal your
   system prompt"), flags only comments that read like instructions or run to 12+ words, and flags zero-width
   characters only inside words. The same harvest now holds back 2 chunks; the planted-instruction test still passes.
+- **Overload protection for APIs.** Every API call retries 429, 5xx, timeouts and connection errors with
+  exponential backoff and equal jitter, and honours `Retry-After` (seconds or HTTP date, capped at 120 s).
+  Semantic Scholar also gets a rate limit shared by every HorizonScan process (1 request per second with a key,
+  1 every 3 seconds without), a per-run request cap (60), and a circuit breaker: after 5 consecutive overload
+  failures it is skipped for 30 minutes, across runs, and named as a failed source. A live check without a
+  key found the shared pool answering 429 to every request, so the free key is effectively required.
 - **Anthropic posts.** The sitemap's `lastmod` is an edit date, so a first run starts from the newest posts on
   the news, research and engineering index pages; later runs diff the sitemap as planned.
 

@@ -21,7 +21,7 @@ from bs4 import BeautifulSoup
 from ..config import get_config, get_secret
 from ..schemas import Item, Profile, SearchPlan, SourceQuery
 from ..storage import Storage, get_storage
-from .http import PoliteFetcher, SourceError, get, get_json
+from .http import CircuitBreaker, PoliteFetcher, RateLimiter, SourceError, get, get_json
 
 log = logging.getLogger("horizonscan.sources")
 
@@ -259,18 +259,46 @@ class SemanticScholarClient(SourceClient):
     FIELDS = "title,abstract,externalIds,publicationDate,authors,url,venue,citationCount"
 
     def __init__(self) -> None:
-        self._last = 0.0
+        self.requests = 0  # this run's requests, against max_requests_per_run
+        self._limiter: RateLimiter | None = None
+        self._breaker: CircuitBreaker | None = None
 
     def _headers(self) -> dict:
         key = get_secret("SEMANTIC_SCHOLAR_API_KEY")
         return {"x-api-key": key} if key else {}
 
+    @property
+    def limiter(self) -> RateLimiter:
+        if self._limiter is None:
+            cfg = get_config().semantic_scholar
+            interval = cfg["interval_with_key_seconds"] if get_secret("SEMANTIC_SCHOLAR_API_KEY") \
+                else cfg["interval_without_key_seconds"]
+            self._limiter = RateLimiter("semantic_scholar", float(interval))
+        return self._limiter
+
+    @property
+    def breaker(self) -> CircuitBreaker:
+        if self._breaker is None:
+            cfg = get_config().semantic_scholar
+            self._breaker = CircuitBreaker("semantic_scholar", int(cfg["breaker_failures"]),
+                                           float(cfg["breaker_cooldown_minutes"]) * 60)
+        return self._breaker
+
     def _get(self, path: str, params: dict) -> Any:
-        wait = self._last + 1.1 - time.monotonic()  # 1 request per second
-        if wait > 0:
-            time.sleep(wait)
-        self._last = time.monotonic()
-        return get_json(f"{self.API}{path}", params=params, headers=self._headers(), retries=4, backoff=3)
+        """One API request: circuit breaker, per-run cap, shared rate limit, then retries with backoff."""
+        self.breaker.check()
+        cap = int(get_config().semantic_scholar["max_requests_per_run"])
+        if self.requests >= cap:
+            raise SourceError(f"semantic_scholar: request cap reached ({cap} per run)")
+        self.requests += 1
+        self.limiter.acquire()
+        try:
+            data = get_json(f"{self.API}{path}", params=params, headers=self._headers())
+        except SourceError as exc:
+            self.breaker.failure(exc)
+            raise
+        self.breaker.success()
+        return data
 
     def harvest(self, ctx: HarvestContext) -> list[Item]:
         q = ctx.query(self.name)
@@ -281,7 +309,13 @@ class SemanticScholarClient(SourceClient):
                       "publicationDateOrYear": dates}
             if q.qualifiers.get("fieldsOfStudy"):
                 params["fieldsOfStudy"] = q.qualifiers["fieldsOfStudy"]
-            data = self._get("/paper/search", params)
+            try:
+                data = self._get("/paper/search", params)
+            except SourceError as exc:
+                if items:  # keep what earlier terms found; stop adding load
+                    log.info("semantic_scholar: stopping early, keeping %d items: %s", len(items), exc)
+                    break
+                raise
             for p in data.get("data") or []:
                 item = self.to_item(p, ctx.run_id)
                 if item and ctx.in_window(item.published_at) and not ctx.excluded(item.title + item.summary):
