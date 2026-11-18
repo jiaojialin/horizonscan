@@ -1,0 +1,121 @@
+"""Review: decide held cases. Each case shows the trigger, the claim, the cited chunk and the Critic score."""
+from __future__ import annotations
+
+from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
+
+from ...review.queue import ACTIONS, decide, digest_for_run, edit_claim, open_cases
+from ...schemas import Chunk, Claim
+from ...storage import get_storage
+
+TRIGGER_TEXT = {
+    "near_threshold": "Best branch is close to the Critic threshold",
+    "critic_code_disagree": "The Critic and the code check disagree",
+    "single_source_best": "A new-best claim rests on one pre-print",
+    "held_back_chunk": "Ingestion held back a chunk",
+    "relevance_gate_failed": "Retrieval failed the relevance gate",
+    "no_branch_passed": "No branch passed the final gate",
+    "plan_change": "A profile changed",
+}
+ACTION_TEXT = {"approve": "Approve", "edit": "Save edits and approve", "reject": "Reject", "keep": "Keep (cautious wording)",
+               "remove": "Remove the claim", "drop": "Drop", "widen": "Widen the topic", "skip": "Skip the run",
+               "acknowledge": "Acknowledge"}
+
+
+def _chunk_box(chunk_ids: list[str]):
+    st = get_storage()
+    out = []
+    for cid in chunk_ids[:3]:
+        c = st.get(Chunk, cid)
+        if c:
+            out.append(html.Details([html.Summary(f"Cited chunk: {c.title[:80]} ({c.section})"), html.Pre(c.text),
+                                     html.A("Original item", href=c.url, target="_blank")]))
+    return out
+
+
+def case_card(case):
+    st = get_storage()
+    ctx_ = case.context or {}
+    body = [html.Div(className="row", children=[html.B(TRIGGER_TEXT.get(case.trigger, case.trigger)),
+                                                html.Span(f"{case.created_at:%Y-%m-%d %H:%M} · {case.profile_id}",
+                                                          className="muted")]),
+            html.P(case.summary)]
+    if ctx_.get("score") is not None:
+        body.append(html.P(f"Critic score: {ctx_['score']:.2f}", className="muted"))
+    if case.trigger in ("near_threshold", "critic_code_disagree"):
+        d = digest_for_run(case.run_id, st)
+        if d:
+            body.append(html.P([dcc.Link("Open the digest", href=f"/digests?digest={d.digest_id}"),
+                                " · edit any claim below; an edited claim must still pass the output check."]))
+            claims = {c.claim_id: c for c in st.find(Claim, digest_id=d.digest_id)}
+            for cid in d.claim_ids:
+                c = claims.get(cid)
+                if not c:
+                    continue
+                body.append(html.Div(className="bullet", children=[
+                    dcc.Textarea(id={"type": "claim-edit", "claim": c.claim_id, "case": case.case_id}, value=c.text,
+                                 style={"height": "52px", "fontFamily": "inherit"}),
+                    *_chunk_box(c.chunk_ids[:1])]))
+        for c in ctx_.get("claims", []):
+            body.append(html.Div(className="notice", children=f"Dropped by the code check: {c['text']} ({c.get('note')})"))
+    elif case.trigger == "single_source_best":
+        body += [html.Blockquote(ctx_.get("text", "")), *_chunk_box(ctx_.get("chunk_ids", []))]
+    elif case.trigger == "held_back_chunk":
+        body += [html.P(f"Reason: {ctx_.get('reason')}", className="warn"),
+                 html.P([html.A(ctx_.get("title", ""), href=ctx_.get("url", "#"), target="_blank")]),
+                 html.Pre(ctx_.get("text", "")[:1500])]
+    elif case.trigger == "relevance_gate_failed":
+        for t in ctx_.get("themes", []):
+            body.append(html.P(f"{t['label']}: best similarity {t['top_similarity']} after queries: "
+                               f"{'; '.join(t['queries'][:4])}", className="muted"))
+        body.append(html.P(["To widen the topic, edit the profile on the ", dcc.Link("Profiles page", href="/profiles"),
+                            " and approve a new plan."]))
+    body.append(html.Div(className="row", children=[
+        html.Button(ACTION_TEXT[a], id={"type": "decide", "case": case.case_id, "action": a},
+                    className="btn" + (" primary" if a in ("approve", "keep") else "") + (" danger" if a in ("reject", "remove", "drop") else ""))
+        for a in ACTIONS.get(case.trigger, [])]))
+    return html.Div(className="card", children=body)
+
+
+def cases_view():
+    cases = open_cases()
+    if not cases:
+        return html.P("No open cases. Routine digests go out without review.", className="muted")
+    return [case_card(c) for c in cases]
+
+
+def layout(_search: str = ""):
+    return html.Div([
+        html.H1("Review"),
+        html.P("A case comes here only when a human-review trigger fires. Every decision is stored with the run ID.",
+               className="lede"),
+        html.Div(id="review-result", className="muted"),
+        dcc.Loading(html.Div(id="review-cases", children=cases_view())),
+    ])
+
+
+def register(app):
+    @app.callback(Output("review-result", "children"), Output("review-cases", "children"),
+                  Input({"type": "decide", "case": ALL, "action": ALL}, "n_clicks"),
+                  State({"type": "claim-edit", "claim": ALL, "case": ALL}, "value"),
+                  State({"type": "claim-edit", "claim": ALL, "case": ALL}, "id"), prevent_initial_call=True)
+    def on_decide(clicks, edits, edit_ids):
+        if not ctx.triggered_id or not any(c for c in clicks if c):
+            return no_update, no_update
+        t = ctx.triggered_id
+        case_id, action = t["case"], t["action"]
+        try:
+            if action in ("approve", "edit"):
+                st = get_storage()
+                changed = 0
+                for value, eid in zip(edits, edit_ids):
+                    if eid["case"] != case_id:
+                        continue
+                    claim = st.get(Claim, eid["claim"])
+                    if claim and value and value.strip() != claim.text:
+                        edit_claim(claim.claim_id, value.strip())
+                        changed += 1
+                action = "edit" if changed else "approve"
+            decide(case_id, action)
+            return html.Span(f"Saved: {ACTION_TEXT[action]}.", className="ok"), cases_view()
+        except ValueError as exc:
+            return html.Span(f"Not saved: {exc}", className="bad"), no_update

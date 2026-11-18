@@ -1,0 +1,58 @@
+# The four evaluation topics (plan section 7). Each is a full topic profile with a 30-day window.
+topics:
+  - id: foundation-models
+    name: New foundation models
+    scope: >
+      Open and closed foundation model releases from labs and open-source groups: technical reports,
+      model cards, and their benchmark results and leaderboard positions.
+    include: [foundation model, model release, technical report, model card, open-weight model, frontier model]
+    exclude: [medical imaging]
+    sources: [arxiv, semantic_scholar, github, openreview, huggingface, hackernews, youtube, rss, arena,
+              artificial_analysis, anthropic]
+    window_days: 30
+    cadence: weekly
+
+  - id: benchmarks-leaderboards
+    name: Benchmarks and leaderboards
+    scope: >
+      New benchmarks for language models and agents, score changes on existing benchmarks, and new
+      leaders on public leaderboards.
+    include: [benchmark, leaderboard, evaluation suite, state of the art, Arena, evaluation]
+    exclude: [medical imaging]
+    sources: [arxiv, semantic_scholar, github, openreview, huggingface, hackernews, rss, arena,
+              artificial_analysis]
+    window_days: 30
+    cadence: weekly
+
+  - id: multi-agent-memory
+    name: Multi-agent LLM systems
+    scope: >
+      Coordination in multi-agent LLM systems, shared memory and shared state between agents, memory
+      consistency, and KV cache sharing.
+    include: [multi-agent, shared memory, memory consistency, shared context, KV cache sharing, agent coordination]
+    exclude: [medical imaging, robot swarm]
+    sources: [arxiv, semantic_scholar, github, openreview, huggingface, hackernews, youtube, rss]
+    window_days: 30
+    cadence: weekly
+
+  - id: cloud-personal-agents
+    name: Cloud-hosted personal agents
+    scope: >
+      Products that run tasks for the user on their own cloud computer, such as Perplexity Computer,
+      Meta's Muse, Google's Gemini Spark and xAI's Grok Bot: what tasks they handle and what they cost.
+    include: [Perplexity Computer, Gemini Spark, Grok Bot, Meta Muse, cloud agent, computer use agent, personal agent]
+    exclude: []
+    sources: [arxiv, github, hackernews, youtube, rss, anthropic]
+    window_days: 30
+    cadence: weekly
+
+# The off-topic profile for the fault test: no harvested chunk matches it.
+off_topic:
+  id: off-topic-pottery
+  name: Medieval pottery glazes
+  scope: Lead and tin glazes in medieval European pottery workshops.
+  include: [medieval pottery, tin glaze, maiolica]
+  exclude: []
+  sources: [arxiv]
+  window_days: 30
+  cadence: weekly

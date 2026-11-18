@@ -1,0 +1,83 @@
+"""The local Dash web app: the only interface the user needs. Bound to 127.0.0.1.
+
+Pages: Setup, Profiles, Digests, Review, Runs, Evaluation. The scheduler runs inside
+this process. The user picks profiles, runs and digests from lists and never types an ID.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+import dash
+from dash import Input, Output, dcc, html
+from flask import abort, send_file
+
+from ..config import load_env
+from ..schemas import Digest, Run
+from ..storage import get_storage
+from .pages import digests, evaluation, profiles, review, runs, setup
+
+PAGES = [
+    ("/", "Setup", setup),
+    ("/profiles", "Profiles", profiles),
+    ("/digests", "Digests", digests),
+    ("/review", "Review", review),
+    ("/runs", "Runs", runs),
+    ("/evaluation", "Evaluation", evaluation),
+]
+
+
+def create_app(start_scheduler: bool = True) -> dash.Dash:
+    load_env()
+    app = dash.Dash(__name__, title="HorizonScan", suppress_callback_exceptions=True,
+                    assets_folder=str(Path(__file__).parent / "assets"), update_title=None)
+    app.layout = html.Div(className="shell", children=[
+        dcc.Location(id="url"),
+        html.Nav(className="nav", id="nav"),
+        html.Main(className="main", id="page"),
+    ])
+
+    @app.callback(Output("nav", "children"), Output("page", "children"), Input("url", "pathname"),
+                  Input("url", "search"))
+    def route(path, search):
+        path = path or "/"
+        links = [html.Div(className="brand", children=["HorizonScan", html.Small("research horizon scanning")])]
+        links += [dcc.Link(name, href=href, className="active" if path == href else "") for href, name, _ in PAGES]
+        for href, _, mod in PAGES:
+            if path == href:
+                return links, mod.layout(search or "")
+        return links, html.Div([html.H1("Not found"), dcc.Link("Back to Setup", href="/")])
+
+    for _, _, mod in PAGES:
+        mod.register(app)
+
+    server = app.server
+
+    @server.route("/report/<run_id>")
+    def report(run_id: str):
+        digest = next(iter(get_storage().find(Digest, run_id=run_id)), None)
+        run = get_storage().get(Run, run_id)
+        if run is None:
+            abort(404)
+        if digest and digest.report_path:
+            path = Path(digest.report_path)
+        else:  # a run that failed before its digest still writes a report
+            from ..digest.render import digest_dir
+
+            path = digest_dir(run.profile_id, run) / "report.html"
+        if not path.exists():
+            abort(404)
+        return send_file(path)
+
+    @server.route("/digest-file/<digest_id>")
+    def digest_file(digest_id: str):
+        digest = get_storage().get(Digest, digest_id)
+        if digest is None or not digest.markdown_path or not Path(digest.markdown_path).exists():
+            abort(404)
+        return send_file(digest.markdown_path, mimetype="text/markdown", as_attachment=True,
+                         download_name=f"{digest.profile_id}-{digest.run_id}.md")
+
+    if start_scheduler:
+        from ..scheduler import start_scheduler as _start
+
+        _start()
+    return app

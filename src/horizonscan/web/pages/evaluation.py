@@ -1,0 +1,157 @@
+"""Evaluation: Run evaluation, Replay (no keys, no network, no cost), label claims and branches, see results."""
+from __future__ import annotations
+
+import csv
+import os
+import subprocess
+import sys
+
+from dash import ALL, Input, Output, ctx, dcc, html, no_update
+
+from ...config import ROOT, data_dir, missing_required_keys
+
+LOG = "eval.log"
+_proc: subprocess.Popen | None = None  # the evaluation process this web app started
+
+
+def _paths():
+    from ...evaluation import paths
+
+    return paths()
+
+
+def _running() -> bool:
+    return _proc is not None and _proc.poll() is None
+
+
+def _start(replay: bool) -> str:
+    if _running():
+        return "An evaluation is already running."
+    if not replay and missing_required_keys():
+        return f"Set these keys on the Setup page first: {', '.join(missing_required_keys())}."
+    if replay and not (_paths()["snapshot"] / "manifest.json").exists():
+        return "There is no recorded evaluation to replay yet. Run the evaluation once with keys."
+    global _proc
+    log = open(data_dir() / LOG, "w")
+    args = [sys.executable, "-m", "horizonscan.cli", "eval", "--faults"] + (["--replay"] if replay else [])
+    _proc = subprocess.Popen(args, cwd=str(ROOT), stdout=log, stderr=subprocess.STDOUT,
+                             env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    log.close()  # the child keeps its own handle
+    return ("Replay started: it reruns the recorded evaluation from the snapshot." if replay else
+            "Evaluation started. It harvests the four topics once, then runs A, B and C and the fault tests. "
+            "This takes a while.")
+
+
+def _log_tail() -> str:
+    path = data_dir() / LOG
+    if not path.exists():
+        return ""
+    lines = [l for l in path.read_text(errors="replace").splitlines() if " horizonscan" in l or "Error" in l
+             or "Traceback" in l]
+    return "\n".join(lines[-25:])
+
+
+def _summary():
+    path = _paths()["results"] / "summary.md"
+    if not path.exists():
+        return html.P("No results yet.", className="muted")
+    return dcc.Markdown(path.read_text(encoding="utf-8"), className="md")
+
+
+def _rows(name: str, key: str) -> list[dict]:
+    path = _paths()["results"] / name
+    if not path.exists():
+        return []
+    with open(path, newline="", encoding="utf-8") as fh:
+        return list(csv.DictReader(fh))
+
+
+def _label_view():
+    claims = [r for r in _rows("claims_to_label.csv", "claim_id") if not r.get("label")]
+    branches = [r for r in _rows("branches_to_label.csv", "node_id") if not r.get("label")]
+    out = [html.P(f"{len(claims)} claims and {len(branches)} branches still need a label.", className="muted")]
+    for r in claims[:5]:
+        out.append(html.Div(className="bullet", children=[
+            html.Div([html.Span(f"{r['config']} · {r['topic']}", className="chip"), html.B(r["claim"])]),
+            html.Details([html.Summary("Cited chunk"), html.Pre(r["cited_text"])]),
+            html.Div(className="row", children=[
+                html.Button("Supported", id={"type": "lab", "file": "claims", "id": r["claim_id"], "v": "supported"},
+                            className="btn small"),
+                html.Button("Not supported", id={"type": "lab", "file": "claims", "id": r["claim_id"], "v": "not_supported"},
+                            className="btn small danger")])]))
+    for r in branches[:3]:
+        out.append(html.Div(className="bullet", children=[
+            html.Div([html.Span(f"branch · depth {r['depth']} · Critic {float(r['critic_total']):.2f}", className="chip")]),
+            html.P(r["summary"]),
+            html.Div(className="row", children=[
+                html.Button("Good branch", id={"type": "lab", "file": "branches", "id": r["node_id"], "v": "good"},
+                            className="btn small"),
+                html.Button("Bad branch", id={"type": "lab", "file": "branches", "id": r["node_id"], "v": "bad"},
+                            className="btn small danger")])]))
+    return out
+
+
+def _set_label(file: str, row_id: str, value: str) -> None:
+    name, key = ("claims_to_label.csv", "claim_id") if file == "claims" else ("branches_to_label.csv", "node_id")
+    path = _paths()["results"] / name
+    rows = _rows(name, key)
+    for r in rows:
+        if r[key] == row_id:
+            r["label"] = value
+    if rows:
+        with open(path, "w", newline="", encoding="utf-8") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
+            w.writeheader()
+            w.writerows(rows)
+
+
+def layout(_search: str = ""):
+    return html.Div([
+        dcc.Interval(id="ev-poll", interval=4000),
+        html.H1("Evaluation"),
+        html.P("Run evaluation harvests the four topics once into a frozen snapshot, then compares A (prompt only), "
+               "B (RAG, single pass) and C (full HorizonScan), and runs five fault tests. It records every LLM and "
+               "embedding call, so Replay reruns it with no API keys, no network and no cost.", className="lede"),
+        html.Div(className="row", children=[
+            html.Button("Run evaluation", id="ev-run", className="btn primary"),
+            html.Button("Replay", id="ev-replay", className="btn"),
+            html.Button("Recompute results", id="ev-recompute", className="btn"),
+            html.Span(id="ev-msg", className="muted")]),
+        html.Pre(id="ev-log", children=_log_tail(), style={"maxHeight": "220px", "overflowY": "auto", "marginTop": "10px"}),
+        html.Div(className="card", children=[html.H2("Label claims and branches", style={"marginTop": 0}),
+                                             html.P("Groundedness and Critic calibration come from your labels.",
+                                                    className="muted"),
+                                             html.Div(id="ev-labels", children=_label_view())]),
+        html.Div(className="card", id="ev-summary", children=_summary()),
+    ])
+
+
+def register(app):
+    @app.callback(Output("ev-msg", "children"), Output("ev-summary", "children"),
+                  Input("ev-run", "n_clicks"), Input("ev-replay", "n_clicks"), Input("ev-recompute", "n_clicks"),
+                  prevent_initial_call=True)
+    def start(*_):
+        if ctx.triggered_id == "ev-recompute":
+            from ...evaluation import recompute_summary
+
+            try:
+                recompute_summary()
+                return "Results recomputed with the current labels.", _summary()
+            except FileNotFoundError:
+                return "No results to recompute yet.", no_update
+        return _start(replay=ctx.triggered_id == "ev-replay"), no_update
+
+    @app.callback(Output("ev-log", "children"), Output("ev-summary", "children", allow_duplicate=True),
+                  Input("ev-poll", "n_intervals"), prevent_initial_call=True)
+    def poll(_n):
+        return _log_tail(), (_summary() if not _running() else no_update)
+
+    @app.callback(Output("ev-labels", "children"), Input({"type": "lab", "file": ALL, "id": ALL, "v": ALL}, "n_clicks"),
+                  prevent_initial_call=True)
+    def label(clicks):
+        if not ctx.triggered_id or not any(c for c in clicks if c):
+            return no_update
+        t = ctx.triggered_id
+        _set_label(t["file"], t["id"], t["v"])
+        return _label_view()
+
