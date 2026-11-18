@@ -21,7 +21,7 @@ from bs4 import BeautifulSoup
 from ..config import get_config, get_secret
 from ..schemas import Item, Profile, SearchPlan, SourceQuery
 from ..storage import Storage, get_storage
-from .http import CircuitBreaker, PoliteFetcher, RateLimiter, SourceError, get, get_json
+from .http import CircuitBreaker, PoliteFetcher, RateLimiter, SourceError, get, get_json, log_request
 
 log = logging.getLogger("horizonscan.sources")
 
@@ -458,6 +458,9 @@ class OpenReviewClient(SourceClient):
         for term in q.terms[:3]:
             try:
                 # Search is ranked by relevance, not date, so ask for many and filter to the window.
+                # The openreview-py client makes this request itself, so it is logged here for dry runs.
+                log_request(f"{self.BASE}/notes/search", {"term": term, "content": "all", "group": "all",
+                                                          "source": "forum", "limit": 100})
                 notes = client.search_notes(term=term, content="all", group="all", source="forum", limit=100)
             except Exception as exc:  # noqa: BLE001 - the client raises its own error types
                 raise SourceError(f"openreview: {exc}") from exc
@@ -694,7 +697,12 @@ class RSSClient(SourceClient):
     name = "rss"
 
     def harvest(self, ctx: HarvestContext) -> list[Item]:
-        feeds = ctx.plan.feeds or [u for u, _ in default_feeds()] + list(ctx.profile.feeds)
+        if ctx.plan.feeds:
+            feeds = ctx.plan.feeds
+        else:  # an old plan with no feed list: the same defaults a new plan gets
+            from ..retrieval.search_plan import plan_feeds
+
+            feeds = plan_feeds(ctx.profile)
         terms = ctx.query(self.name).terms
         fetcher = ctx.fetcher or PoliteFetcher(ctx.storage, ctx.run_id)
         items: dict[str, Item] = {}

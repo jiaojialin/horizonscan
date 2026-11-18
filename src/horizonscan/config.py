@@ -73,14 +73,38 @@ def reload_config() -> Config:
     return get_config()
 
 
+_migrated = False
+
+
+def _ensure_migrated() -> None:
+    """Copy data and profiles from the project folder (older versions) to the app folder, once."""
+    global _migrated
+    if _migrated:
+        return
+    _migrated = True
+    if os.environ.get("HORIZONSCAN_DATA") or os.environ.get("HORIZONSCAN_PROFILES"):
+        return  # explicit locations: the caller decides what lives there
+    from .locations import default_data_dir, default_profiles_dir, migrate_legacy
+
+    migrate_legacy(ROOT, default_data_dir(), default_profiles_dir())
+
+
 def data_dir() -> Path:
-    path = Path(os.environ.get("HORIZONSCAN_DATA", ROOT / get_config().paths["data_dir"]))
+    """Run data (SQLite, vector index, digests, logs). Outside the project folder; see locations.py."""
+    from .locations import default_data_dir
+
+    _ensure_migrated()
+    path = Path(os.environ.get("HORIZONSCAN_DATA") or default_data_dir())
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def profiles_dir() -> Path:
-    path = Path(os.environ.get("HORIZONSCAN_PROFILES", ROOT / get_config().paths["profiles_dir"]))
+    """Topic profiles, one YAML file each. Outside the project folder; see locations.py."""
+    from .locations import default_profiles_dir
+
+    _ensure_migrated()
+    path = Path(os.environ.get("HORIZONSCAN_PROFILES") or default_profiles_dir())
     path.mkdir(parents=True, exist_ok=True)
     return path
 

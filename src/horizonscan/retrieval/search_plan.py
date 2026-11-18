@@ -1,10 +1,15 @@
 """Topic profile to search plan: terms and field qualifiers per source, the metadata
-filter and the feed list. The user confirms the plan once; it is stored with the
-profile's fingerprint, so a changed profile needs a new confirmation.
+filter and the feed list.
+
+The Retrieval Planner (an LLM) proposes the plan; the user reviews it, may edit any terms,
+qualifiers or feeds (edit_plan), and approves it once. Edits pass the same checks as the
+planner's output. The plan is stored with the profile's fingerprint, so a changed profile
+needs a new plan and a new approval, and an edited plan needs approving again.
 """
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -107,6 +112,7 @@ def make_plan(profile: Profile, llm: LLM | None = None, storage: Storage | None 
     """Draft a plan for the user to approve."""
     storage = storage or get_storage()
     draft = None
+    origin = "planner"
     if use_llm:
         try:
             draft = (llm or get_llm()).call(
@@ -118,10 +124,12 @@ def make_plan(profile: Profile, llm: LLM | None = None, storage: Storage | None 
             alert(None, "schema_failure", f"search plan for {profile.id}: {exc}", storage)
         except Exception as exc:  # noqa: BLE001 - e.g. no API key yet
             log.warning("planner unavailable, using the default plan: %s", exc)
+    if draft is None:
+        origin = "default"
     draft = sanitise(draft or deterministic_plan(profile), profile)
     feeds = []
     if "rss" in profile.sources:
-        feeds = [u for u, _ in default_feeds(draft.arxiv_feed_categories)] + list(profile.feeds)
+        feeds = plan_feeds(profile, draft.arxiv_feed_categories)
     plan = SearchPlan(
         profile_id=profile.id, fingerprint=profile.fingerprint,
         queries=[SourceQuery(source=q.source, terms=q.terms, qualifiers={x.key: x.value for x in q.qualifiers})
@@ -129,9 +137,127 @@ def make_plan(profile: Profile, llm: LLM | None = None, storage: Storage | None 
         metadata_filter={"topic": profile.id, "window_days": profile.window_days,
                          "exclude": profile.exclude, "rationale": draft.rationale},
         feeds=list(dict.fromkeys(feeds)),
+        origin=origin,
     )
     storage.put(plan)
     return plan
+
+
+def plan_feeds(profile: Profile, arxiv_categories: list[str] | None = None) -> list[str]:
+    """The default feeds for a plan, plus the profile's own feeds.
+
+    When the profile uses the arxiv source, the arXiv category feeds are left out: the arxiv source
+    already searches arXiv over the whole window, newest first, and the feeds only add the latest
+    announcement day. Feeds the user put in the profile are always kept, and the user can add the
+    arXiv feeds back by editing the plan's feed list.
+    """
+    skip_papers = "arxiv" in profile.sources
+    defaults = [u for u, kind in default_feeds(arxiv_categories) if not (skip_papers and kind == "paper")]
+    return list(dict.fromkeys(defaults + list(profile.feeds)))
+
+
+MAX_EDITED_TERMS = 12
+URL_OK = re.compile(r"^https?://[^\s'\"<>]+$")
+
+
+def split_list(text: str | None) -> list[str]:
+    """Comma- or line-separated text to a clean list, keeping order and dropping repeats."""
+    parts = re.split(r"[,\n]", text or "")
+    return list(dict.fromkeys(x.strip() for x in parts if x.strip()))
+
+
+def parse_qualifiers(text: str | None) -> dict[str, str]:
+    """'key=value; key2=value2' (or one per line) to a dict. Values may contain commas."""
+    out: dict[str, str] = {}
+    for part in re.split(r"[;\n]", text or ""):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            if k.strip() and v.strip():
+                out[k.strip()] = v.strip()
+    return out
+
+
+def format_qualifiers(qualifiers: dict[str, str]) -> str:
+    return "; ".join(f"{k}={v}" for k, v in qualifiers.items())
+
+
+def edit_plan(plan_id: str, queries: dict[str, dict], feeds: list[str] | None = None,
+              storage: Storage | None = None) -> tuple[SearchPlan, list[str]]:
+    """Apply the user's edits to a plan. Returns the saved plan and notes on anything that was not kept.
+
+    queries maps a source to {"terms": [...], "qualifiers": {...}}. The same rules as for the planner
+    apply: only the profile's sources, only allowed qualifiers, only known arXiv categories. A source
+    left with no terms is refused. The edited plan is a draft again until the user approves it.
+    """
+    from ..profiles import load_profile
+
+    storage = storage or get_storage()
+    plan = storage.get(SearchPlan, plan_id)
+    if plan is None:
+        raise KeyError(plan_id)
+    profile = load_profile(plan.profile_id)
+    if plan.fingerprint != profile.fingerprint:
+        raise ValueError("The profile changed after this plan was made. Make a new plan first.")
+    notes = apply_edits(plan, profile, queries, feeds)
+    plan.origin = "edited"
+    plan.edited_at = datetime.now(timezone.utc)
+    plan.status = "draft"
+    plan.approved_at = None
+    storage.put(plan)
+    return plan, notes
+
+
+def apply_edits(plan: SearchPlan, profile: Profile, queries: dict[str, dict],
+                feeds: list[str] | None = None) -> list[str]:
+    """Check the user's edits and apply them to plan in place (nothing is saved). Returns notes.
+
+    Raises ValueError when a source is left with no search terms.
+    """
+    notes: list[str] = []
+    new_queries = []
+    for q in plan.queries:
+        edit = queries.get(q.source)
+        if edit is None:
+            new_queries.append(q)
+            continue
+        terms = [t for t in (edit.get("terms") or []) if t.strip()]
+        if not terms:
+            raise ValueError(f"{q.source}: give at least one search term.")
+        if len(terms) > MAX_EDITED_TERMS:
+            notes.append(f"{q.source}: kept the first {MAX_EDITED_TERMS} terms.")
+            terms = terms[:MAX_EDITED_TERMS]
+        allowed = ALLOWED_QUALIFIERS.get(q.source, [])
+        quals = {}
+        for k, v in (edit.get("qualifiers") or {}).items():
+            if k not in allowed:
+                notes.append(f"{q.source}: '{k}' is not a qualifier this source accepts"
+                             + (f" (allowed: {', '.join(allowed)})." if allowed else " (it takes none)."))
+                continue
+            if k == "categories":
+                cats = [c for c in v.replace(" ", "").split(",") if c]
+                bad = [c for c in cats if c not in ARXIV_CATEGORIES]
+                if bad:
+                    notes.append(f"arxiv: unknown categories removed: {', '.join(bad)}.")
+                v = ",".join(c for c in cats if c in ARXIV_CATEGORIES)
+                if not v:
+                    continue
+            if k == "min_stars" and not v.isdigit():
+                notes.append(f"github: min_stars must be a whole number, not '{v}'.")
+                continue
+            quals[k] = v
+        new_queries.append(SourceQuery(source=q.source, terms=terms, qualifiers=quals))
+    plan.queries = new_queries
+    if feeds is not None:
+        if "rss" not in profile.sources:
+            if feeds:
+                notes.append("Feeds are ignored: this profile does not use the rss source.")
+            feeds = []
+        good = [f for f in feeds if URL_OK.match(f)]
+        for f in feeds:
+            if f not in good:
+                notes.append(f"Not a feed URL, removed: {f}")
+        plan.feeds = list(dict.fromkeys(good))
+    return notes
 
 
 def latest_plan(profile_id: str, storage: Storage | None = None) -> SearchPlan | None:

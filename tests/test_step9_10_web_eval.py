@@ -129,3 +129,252 @@ def test_interrupted_run_does_not_block_schedule(isolated):
     fresh = Run(profile_id=p.id, status="queued")
     get_storage().put(fresh)
     assert active_run(p.id).run_id == fresh.run_id  # within the grace period
+
+
+def test_setup_saves_one_key_at_a_time(monkeypatch):
+    """Each API key row has its own Save button; pressing one saves only that key and clears only its box."""
+    import os
+
+    for name in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)  # restored after the test
+
+    from dash import no_update
+
+    from horizonscan.config import KEYS
+    from horizonscan.web.pages import setup
+
+    ids = [{"type": "api-key", "name": k["name"]} for k in KEYS]
+    n = len(ids)
+    values = [None] * n
+    a, g = [k["name"] for k in KEYS].index("ANTHROPIC_API_KEY"), [k["name"] for k in KEYS].index("GEMINI_API_KEY")
+    values[a], values[g] = "sk-ant-test-1111111111wxyz", "gm-test-typed-not-saved"  # gitleaks:allow (fake)
+    clicks = [None] * n
+    clicks[a] = 1
+
+    statuses, msgs, inputs, sources, notice = setup.save_key({"type": "api-key-save", "name": "ANTHROPIC_API_KEY"},
+                                                      clicks, [None] * n, values, ids)
+    assert os.environ["ANTHROPIC_API_KEY"].endswith("wxyz")
+    assert "GEMINI_API_KEY" not in os.environ  # typed in another row, not saved
+    assert inputs[a] == "" and inputs[g] is no_update  # only the saved box is cleared
+    assert statuses[g] is no_update and "…wxyz" in str(statuses[a])
+    assert "Saved" in str(msgs[a]) and sources is not no_update
+    assert "GEMINI_API_KEY" in str(notice) and "ANTHROPIC_API_KEY" not in str(notice)
+
+    # Enter in a box saves that key too; an empty box says so and saves nothing.
+    submits = [None] * n
+    submits[g] = 1
+    setup.save_key({"type": "api-key", "name": "GEMINI_API_KEY"}, [None] * n, submits, values, ids)
+    assert os.environ["GEMINI_API_KEY"] == "gm-test-typed-not-saved"
+    clicks = [None] * n
+    clicks[0] = 1
+    _, msgs, _, _, _ = setup.save_key({"type": "api-key-save", "name": ids[0]["name"]}, clicks, [None] * n,
+                                   [None] * n, ids)
+    assert msgs[0] == "Paste a value first."
+    # A re-render (no press yet) changes nothing.
+    out = setup.save_key({"type": "api-key-save", "name": ids[0]["name"]}, [None] * n, [None] * n, values, ids)
+    assert out[0] == [no_update] * n and out[3] is no_update
+
+
+def test_setup_callbacks_register():
+    from horizonscan.web.app import create_app
+
+    app = create_app(start_scheduler=False)
+    outputs = " ".join(app.callback_map)
+    assert "api-key-status" in outputs and "save-result" in outputs
+
+
+def test_setup_test_email_needs_smtp(monkeypatch):
+    """The test button stays disabled, with a hint, until SMTP_HOST and SMTP_FROM are saved; results read plainly."""
+    from dash import no_update
+
+    from horizonscan.config import SMTP_KEYS
+    from horizonscan.web.pages import setup
+
+    for name in SMTP_KEYS:
+        monkeypatch.delenv(name, raising=False)
+    page = str(setup.layout(""))
+    assert "smtp.gmail.com" in page and "app password" in page
+    assert "id='send-test', className='btn', disabled=True" in page and "at least SMTP_HOST and SMTP_FROM" in page
+
+    ids = [{"type": "key", "name": n} for n in SMTP_KEYS]
+    values = {"SMTP_HOST": "smtp.example.com", "SMTP_FROM": "bot@example.com"}
+    msg, _sources, labels, boxes, disabled, hint = setup.save_email_settings([values.get(n) for n in SMTP_KEYS], ids)
+    assert msg == "Saved SMTP_HOST, SMTP_FROM." and disabled is False and hint is None
+    assert "set (smtp.example.com)" in str(labels[0])
+    assert boxes[0] == "" and boxes[2] is no_update  # saved boxes clear; untouched ones stay
+
+    assert "Sent to a@b.c" in str(setup.test_email_message("a@b.c", "sent"))
+    assert "not set up yet" in str(setup.test_email_message("a@b.c", "skipped: SMTP not set up"))
+    assert "Enter an address" in str(setup.test_email_message(None, "skipped: no address"))
+    refused = str(setup.test_email_message("a@b.c", "error: (535, 'bad credentials')"))
+    assert "Check the host, port, user and password" in refused and "bad credentials" in refused
+
+
+def _chat_text(component) -> str:
+    return str(component)
+
+
+def test_assistant_chat_says_what_happened(fake_llm):
+    """Every Send ends with a status line: a question, a draft that is not saved yet, or why nothing was sent."""
+    from horizonscan.web.pages.profiles import chat_turn
+
+    empty = {"messages": [], "calls": 0, "draft": ""}
+    store, log, status, draft, box, disabled = chat_turn("chat-send", "Track cloud agents. Weekly.", empty)
+    assert "has a question" in _chat_text(status) and "email" in _chat_text(log).lower()
+    assert box == "" and disabled is False
+
+    store, log, status, draft, box, _ = chat_turn("chat-send", "Send to me@example.com", store)
+    text = _chat_text(status)
+    assert "Draft ready: cloud-agents" in text and "not saved yet" in text and "Save" in text
+    assert "id: cloud-agents" in draft and len(store["messages"]) == 4
+
+
+def test_assistant_chat_without_key_keeps_the_message(monkeypatch):
+    from dash import no_update
+
+    from horizonscan import llm
+    from horizonscan.web.pages.profiles import chat_turn
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    llm.set_llm(llm.LLM(mode="live"))
+    earlier = {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "Which topic?"}],
+               "calls": 1, "draft": ""}
+    store, log, status, draft, box, disabled = chat_turn("chat-send", "Track cloud agents", earlier)
+    text = _chat_text(status)
+    assert "Not sent" in text and "ANTHROPIC_API_KEY" in text and "Open Setup" in text
+    assert "still in the box" in text
+    assert box is no_update and store is no_update and draft is no_update  # nothing lost, nothing half-saved
+    assert "Which topic?" in _chat_text(log) and "Track cloud agents" not in _chat_text(log)
+    assert disabled is False
+
+
+def test_assistant_chat_failed_reply(fake_llm, monkeypatch):
+    from horizonscan import profile_assistant as pa
+    from horizonscan.web.pages.profiles import chat_turn
+
+    def boom(*a, **k):
+        raise RuntimeError("overloaded")
+
+    monkeypatch.setattr(fake_llm, "call", boom)
+    _, log, status, *_ = chat_turn("chat-send", "Track agents, me@example.com", {"messages": [], "calls": 0,
+                                                                                 "draft": ""})
+    assert "could not reply" in _chat_text(status) and "overloaded" in _chat_text(log)
+    assert pa  # imported for the fixture's LLM
+
+
+def test_assistant_send_shows_message_at_once():
+    """A browser-side callback puts the user's message and a Thinking line in the chat before the reply."""
+    from horizonscan.web.app import create_app
+
+    app = create_app(start_scheduler=False)
+    js = [cb for cb in app.callback_map.values() if cb.get("clientside_function") or "chat-send.disabled" in str(cb)]
+    assert js
+    assert "Thinking" in app._inline_scripts[-1] or any("Thinking" in s for s in app._inline_scripts)
+
+
+def test_profile_workflow_follows_the_profile(fake_llm, no_parse, cfg, keys):
+    """The How it works strip marks each of the four steps for the picked profile and opens the next one."""
+    from horizonscan.profiles import set_schedule
+    from horizonscan.retrieval.search_plan import decide, make_plan
+    from horizonscan.web.pages.profiles import current_step, workflow_state, workflow_view
+
+    assert workflow_state(None)[0] == ["current", "todo", "todo", "todo"]
+    p = make_profile(schedule_on=False)
+    states, notes = workflow_state(None)
+    assert states[0] == "current" and "Pick one" in notes[0]
+    states, notes = workflow_state(p.id)
+    assert states == ["done", "current", "todo", "todo"] and notes[1] == "No plan yet" and current_step(states) == 1
+
+    plan = make_plan(p)
+    assert workflow_state(p.id)[1][1] == "Review and approve"
+    decide(plan.plan_id, False)
+    assert workflow_state(p.id)[0][1] == "blocked"
+
+    approve(p)
+    states, notes = workflow_state(p.id)
+    assert states == ["done", "done", "current", "todo"] and "run now" in notes[2] and current_step(states) == 2
+    set_schedule(p.id, True)
+    states, notes = workflow_state(p.id)
+    assert states[2] == "done" and "Schedule on" in notes[2] and "Waiting for the first run" in notes[3]
+
+    cfg["retrieval"]["relevance_gate"] = 0.05
+    Pipeline(worker=Worker(clients=clients(), use_docling=False), branches_factory=LocalBranches,
+             notify=False).run(p)
+    assert workflow_state(p.id)[0] == ["done"] * 4
+
+    make_profile(schedule_on=True, include=["multi-agent", "agent memory"])  # a changed profile needs a new plan
+    states, notes = workflow_state(p.id)
+    assert states[1] == "current" and "changed" in notes[1]
+    view = str(workflow_view(p.id))
+    assert "Plan" in view and "Digest" in view and "→" in view and "wf-step current open" in view
+
+
+def test_user_can_edit_the_plan_before_approving(fake_llm, keys):
+    """Human in the loop: the planner proposes, the user edits (checked like the AI's plan) and approves."""
+    from horizonscan.retrieval.search_plan import approved_plan, edit_plan, latest_plan, make_plan, plan_status
+    from horizonscan.web.pages.profiles import approve_with_edits, collect_edits, plan_view
+
+    p = make_profile()
+    plan = make_plan(p, use_llm=False)
+    assert plan.origin == "default"  # no AI plan in this test: labelled as the rule-based fallback
+    assert "Rule-based default plan" in str(plan_view(p.id))
+
+    queries = {"arxiv": {"terms": ["agent memory", "shared KV cache"],
+                         "qualifiers": {"categories": "cs.MA,cs.XX", "language": "python"}},
+               "github": {"terms": ["multi-agent framework"], "qualifiers": {"min_stars": "lots"}}}
+    edited, notes = edit_plan(plan.plan_id, queries, feeds=["https://example.org/feed.xml", "not a url"])
+    assert edited.origin == "edited" and edited.status == "draft" and edited.edited_at
+    arxiv = edited.query_for("arxiv")
+    assert arxiv.terms == ["agent memory", "shared KV cache"] and arxiv.qualifiers == {"categories": "cs.MA"}
+    assert edited.query_for("github").qualifiers == {}
+    assert edited.feeds == ["https://example.org/feed.xml"]
+    text = " ".join(notes)
+    assert "cs.XX" in text and "'language' is not a qualifier" in text and "whole number" in text and "not a url" in text
+    with pytest.raises(ValueError, match="at least one search term"):
+        edit_plan(plan.plan_id, {"arxiv": {"terms": [], "qualifiers": {}}})
+
+    # The page's Approve plan button: unchanged boxes approve as is; changed boxes are saved, then approved.
+    t_ids = [{"type": "plan-terms", "source": q.source} for q in edited.queries]
+    t_vals = [", ".join(q.terms) for q in edited.queries]
+    q_ids = [{"type": "plan-quals", "source": q.source} for q in edited.queries]
+    q_vals = ["; ".join(f"{k}={v}" for k, v in q.qualifiers.items()) for q in edited.queries]
+    same = collect_edits(t_ids, t_vals, q_ids, q_vals, ["https://example.org/feed.xml"])
+    ok, msg, _ = approve_with_edits(p.id, *same)
+    assert ok and "Plan approved." in str(msg)
+    assert plan_status(p) == "approved"
+    ok, msg, _ = approve_with_edits(p.id, *same)
+    assert not ok and "Already approved" in str(msg)  # nothing approved: the page stays on the plan
+
+    t_vals[0] = "agent memory, memory sharing, multi-agent LLM"
+    changed = collect_edits(t_ids, t_vals, q_ids, q_vals, ["https://example.org/feed.xml"])
+    ok, msg, notes = approve_with_edits(p.id, *changed)
+    assert ok and not notes and "edits were saved and the plan is approved" in str(msg)
+    assert approved_plan(p).query_for(edited.queries[0].source).terms[-1] == "multi-agent LLM"
+    assert latest_plan(p.id).origin == "edited"
+
+
+def test_refused_approval_keeps_edits_and_reports_stripped_ones(fake_llm, keys):
+    """agy review of #2: a refused edit must not refresh the boxes or leave step 2; kept-edit notes stay visible."""
+    from horizonscan.retrieval.search_plan import make_plan, plan_status
+    from horizonscan.web.pages.profiles import approve_with_edits
+
+    p = make_profile()
+    plan = make_plan(p, use_llm=False)
+    queries = {q.source: {"terms": q.terms, "qualifiers": q.qualifiers} for q in plan.queries}
+    queries["arxiv"] = {"terms": [], "qualifiers": {}}
+    ok, msg, _ = approve_with_edits(p.id, queries, plan.feeds)
+    assert not ok and "at least one search term" in str(msg) and "still in the boxes" in str(msg)
+    assert plan_status(p) == "needs approval"
+
+    queries["arxiv"] = {"terms": ["agent memory"], "qualifiers": {"language": "python"}}
+    ok, msg, notes = approve_with_edits(p.id, queries, plan.feeds)
+    assert ok and notes and "not kept" in str(msg) and "'language' is not a qualifier" in str(msg)
+
+
+def test_plan_messages_sit_outside_the_step_panels():
+    from horizonscan.web.pages.profiles import layout
+
+    page = layout("")
+    panels = [c for c in page.children[-1].children if getattr(c, "id", "").startswith("panel-")]
+    assert panels and all("plan-result" not in str(panel) for panel in panels)
+    assert "plan-result" in str(page)

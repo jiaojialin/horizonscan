@@ -8,6 +8,7 @@ from pathlib import Path
 
 _SESSION = Path(tempfile.mkdtemp(prefix="horizonscan-tests-"))
 os.environ["HORIZONSCAN_ENV"] = str(_SESSION / ".env")
+os.environ["HORIZONSCAN_HOME"] = str(_SESSION / "home")
 os.environ["HORIZONSCAN_DATA"] = str(_SESSION / "data")
 os.environ["HORIZONSCAN_PROFILES"] = str(_SESSION / "profiles")
 os.environ["HORIZONSCAN_SECRET_STORE"] = "file"  # tests never touch the real keychain
@@ -25,6 +26,7 @@ from horizonscan.retrieval import store as store_mod  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("HORIZONSCAN_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("HORIZONSCAN_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("HORIZONSCAN_PROFILES", str(tmp_path / "profiles"))
     monkeypatch.setattr(config, "ENV_PATH", tmp_path / ".env")

@@ -7,6 +7,7 @@ at most 50 pages per site per run, and never fetch the same URL twice.
 from __future__ import annotations
 
 import base64
+import contextvars
 import hashlib
 import logging
 import random
@@ -93,6 +94,21 @@ def backoff_delay(attempt: int, base: float | None = None, cap: float | None = N
     return step / 2 + random.uniform(0, step / 2)
 
 
+# A dry run sets this to a list to see what each source sends. Query parameters that look like secrets
+# are masked; headers (where most keys go) are never recorded.
+REQUEST_LOG: contextvars.ContextVar[list | None] = contextvars.ContextVar("request_log", default=None)
+SECRET_PARAM = ("key", "token", "secret", "password", "auth")
+
+
+def log_request(url: str, params: dict | None = None, kind: str = "api") -> None:
+    sink = REQUEST_LOG.get()
+    if sink is None or len(sink) >= 200:
+        return
+    shown = {k: ("•••" if any(x in k.lower() for x in SECRET_PARAM) else redact(str(v)))
+             for k, v in (params or {}).items()}
+    sink.append({"url": redact(url.split("?")[0]), "params": shown, "kind": kind})
+
+
 def get(url: str, *, params: dict | None = None, headers: dict | None = None, retries: int | None = None,
         backoff: float | None = None) -> httpx.Response:
     """GET an API endpoint, retrying 429, 5xx, timeouts and connection errors.
@@ -104,6 +120,7 @@ def get(url: str, *, params: dict | None = None, headers: dict | None = None, re
     retries = int(cfg["max_retries"] if retries is None else retries)
     max_after = float(cfg["retry_after_max_seconds"])
     last, status, overload = "", None, False
+    log_request(url, params)
     for attempt in range(retries + 1):
         wait = None
         try:
@@ -114,6 +131,8 @@ def get(url: str, *, params: dict | None = None, headers: dict | None = None, re
             if resp.status_code < 400:
                 return resp
             last, status = f"HTTP {resp.status_code}", resp.status_code
+            if resp.status_code == 410:
+                last += " (Gone: the service retired this API address; HorizonScan needs an update for it)"
             overload = resp.status_code in RETRY_STATUS
             if not overload:
                 break
@@ -272,6 +291,7 @@ class PoliteFetcher:
                 time.sleep(wait)
             self._last[host] = time.monotonic()
             self._count[host] = self._count.get(host, 0) + 1
+        log_request(url, kind="page")
         try:
             resp = client().get(url)
         except httpx.HTTPError as exc:
