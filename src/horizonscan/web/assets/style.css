@@ -143,3 +143,4 @@ html body .dash-checklist label, html body .dash-radioitems label, html body lab
 .hint { font-size: .75rem; color: var(--muted); margin-top: 3px; }
 .dry { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--bg); }
 .dry-detail { font-size: .8rem; max-width: 520px; }
+.flash { margin-top: 10px; }

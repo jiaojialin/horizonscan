@@ -184,24 +184,32 @@ def _unchanged(plan, queries, feeds) -> bool:
 
 
 def approve_with_edits(pid: str, queries, feeds):
-    """Approve plan: save any edits first (checked), then approve. Returns a message component."""
+    """Approve plan: save any edits first (checked), then approve.
+
+    Returns (approved, message, notes): approved is True only when this click approved the plan, so the
+    page keeps the user's unsaved boxes when an edit is refused or nothing changed.
+    """
     p = load_profile(pid)
     plan = latest_plan(pid)
     if plan is None or plan.fingerprint != p.fingerprint:
-        return html.Span("Make a plan for the current version of this profile first.", className="warn")
+        return False, html.Span("Make a plan for the current version of this profile first.", className="warn"), []
     notes = []
     edited = not _unchanged(plan, queries, feeds)
     if edited:
         try:
             plan, notes = edit_plan(plan.plan_id, queries, feeds)
         except ValueError as exc:
-            return html.Span(f"Not approved: {exc}", className="bad")
+            return False, html.Span(f"Not approved: {exc} Your edits are still in the boxes.", className="bad"), []
     elif plan.status == "approved":
-        return html.Span("Already approved; nothing changed. Edit a box first to change the plan.", className="muted")
+        return False, html.Span("Already approved; nothing changed. Edit a box first to change the plan.",
+                                className="muted"), []
     decide(plan.plan_id, True)
     msg = "Your edits were saved and the plan is approved." if edited else "Plan approved."
-    return html.Div([html.Span(msg + " Next: step 3, schedule it or run it now.", className="ok"),
-                     *[html.Div(n, className="warn") for n in notes]])
+    if notes:
+        msg += " Some edits were not kept (below); the plan is shown as approved."
+    else:
+        msg += " Next: step 3, schedule it or run it now."
+    return True, html.Div([html.Span(msg, className="ok"), *[html.Div(n, className="warn") for n in notes]]), notes
 
 
 DRY_STATUS = {"waiting": ("waiting", "muted"), "running": ("searching…", "warn"), "ok": ("ok", "ok"),
@@ -212,6 +220,7 @@ def dry_view(d):
     """A dry run's report: per source what the plan found, what a real run would need, what it would do next."""
     if d is None:
         return None
+    warnings = [html.Div(f"Not used in this dry run: {w}", className="warn") for w in d.warnings]
     rows = []
     for c in d.sources:
         label, cls = DRY_STATUS.get(c.status, (c.status, ""))
@@ -242,7 +251,7 @@ def dry_view(d):
         head = html.P([html.B(f"Dry run done in {d.seconds}s: {d.total} items. "), verdict])
     gate = f" (topic similarity at least {d.gate:.2f}; a rough guide)" if d.gate else ""
     return html.Div(className="dry", children=[
-        html.H3("Dry run", style={"marginTop": 0}), head,
+        html.H3("Dry run", style={"marginTop": 0}), *warnings, head,
         html.P(f"Window: {window}. Nothing real changes: a throwaway database is used, so the index, run history "
                "and what counts as new next time are untouched. No Claude calls, no digest, no email.",
                className="muted"),
@@ -255,7 +264,7 @@ def dry_view(d):
         html.H3("What a real run would do next (not run in a dry run)"),
         html.Ol([html.Li(t) for t in d.later]),
     ]) if d.status != "running" else html.Div(className="dry", children=[
-        html.H3("Dry run", style={"marginTop": 0}), head,
+        html.H3("Dry run", style={"marginTop": 0}), *warnings, head,
         html.Table(className="t", children=[html.Thead(html.Tr([html.Th(x) for x in
                                                                 ["Source", "Result", "Items", "On topic",
                                                                  "Top results, or the error", "Time"]])),
@@ -404,6 +413,8 @@ def layout(_search: str = ""):
                              className="grow"),
                 html.Button("New profile", id="new-profile", className="btn")]),
             html.Div(style={"marginTop": "12px"}, children=workflow_view(None)),
+            # Plan messages sit above the panels, so they stay visible when approval opens step 3.
+            dcc.Loading(html.Div(id="plan-result", className="flash")),
             panel(0, [
                 html.H2("Step 1 · Profile", className="panel-title"),
                 html.Div(id="profile-panel-head", className="row"),
@@ -442,7 +453,6 @@ def layout(_search: str = ""):
                                 title="Search every source with this plan, as shown, without changing anything"),
                     html.Button("Approve plan", id="approve-plan", className="btn primary"),
                     html.Button("Discard edits", id="discard-edits", className="btn")]),
-                dcc.Loading(html.Div(id="plan-result", style={"marginTop": "8px"})),
                 dcc.Interval(id="dry-tick", interval=1000, disabled=True),
                 html.Div(id="dry-view"),
                 html.Div(id="plan-view", style={"marginTop": "10px"}),
@@ -587,9 +597,11 @@ def register(app):
             if trig == "discard-edits":
                 return html.Span("Edits discarded.", className="muted"), tick + 1, 1, no_update
             queries, feeds = collect_edits(t_ids, t_vals, q_ids, q_vals, f_vals)
-            msg = approve_with_edits(pid, queries, feeds)
-            approved = plan_status(load_profile(pid)) == "approved"
-            return msg, tick + 1, 2 if approved else 1, profile_table()  # approved: show step 3 to confirm it
+            ok, msg, notes = approve_with_edits(pid, queries, feeds)
+            if not ok:  # refused or nothing to do: keep the boxes as they are and stay on the plan
+                return msg, no_update, no_update, no_update
+            # Approved: open step 3 to confirm the schedule, unless some edits were not kept (show the plan).
+            return msg, tick + 1, 1 if notes else 2, profile_table()
         except (FileNotFoundError, ValueError, KeyError) as exc:
             return html.Span(str(exc), className="bad"), no_update, no_update, no_update
 
@@ -612,11 +624,8 @@ def register(app):
             notes = apply_edits(trial, p, queries, feeds)
         except ValueError as exc:
             return html.Span(f"Cannot dry run: {exc}", className="bad"), True
-        progress = dr.start(p, trial)
-        view = dry_view(progress)
-        if notes:
-            view = html.Div([*[html.Div(x, className="warn") for x in notes], view])
-        return view, False
+        progress = dr.start(p, trial, warnings=notes)
+        return dry_view(progress), False
 
     @app.callback(Output("dry-view", "children", allow_duplicate=True),
                   Output("dry-tick", "disabled", allow_duplicate=True),
@@ -629,12 +638,13 @@ def register(app):
             return no_update, True
         return dry_view(d), d.status != "running"
 
-    @app.callback(Output("dry-view", "children", allow_duplicate=True), Input("pick-profile", "value"),
+    @app.callback(Output("dry-view", "children", allow_duplicate=True),
+                  Output("plan-result", "children", allow_duplicate=True), Input("pick-profile", "value"),
                   prevent_initial_call=True)
     def clear_dry_run(pid):
         from ... import dry_run as dr
 
-        return dry_view(dr.latest(pid)) if pid else None
+        return (dry_view(dr.latest(pid)) if pid else None), None
 
     @app.callback(Output("action-result", "children"), Output("tick", "data", allow_duplicate=True),
                   Output("profile-table", "children", allow_duplicate=True),

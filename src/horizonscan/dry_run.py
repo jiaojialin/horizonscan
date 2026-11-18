@@ -53,6 +53,7 @@ class DryRun:
     sources: list[SourceCheck]
     checks: list[tuple[str, str]] = field(default_factory=list)  # (ok|warn|bad, text)
     later: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)  # plan edits that were not kept for this dry run
     status: str = "running"  # running, done, failed
     error: str = ""
     started: float = field(default_factory=time.monotonic)
@@ -124,13 +125,36 @@ def _on_topic(items: list[Item], profile: Profile, embedder) -> tuple[dict[str, 
 
 def dry_run(profile: Profile, plan: SearchPlan, clients: dict | None = None, embedder=None,
             progress: DryRun | None = None) -> DryRun:
-    """Harvest with the plan in a throwaway database and report per source. Never raises."""
+    """Harvest with the plan in a throwaway database and report per source.
+
+    Never raises: any error, including in setup, ends the dry run as "failed", so a background dry
+    run can never stay "running" and block the next one.
+    """
+    out = progress
+    try:
+        if out is None:
+            start, end, first = run_window(profile)
+            out = DryRun(profile.id, start, end, first, [SourceCheck(s) for s in profile.sources])
+        _harvest(profile, plan, out, clients, embedder)
+        out.status = "done"
+    except Exception as exc:  # noqa: BLE001 - shown on the page
+        if out is None:
+            out = DryRun(profile.id, datetime.now(timezone.utc), datetime.now(timezone.utc), True,
+                         [SourceCheck(s) for s in profile.sources])
+        out.status, out.error = "failed", f"{type(exc).__name__}: {str(exc)[:300]}"
+        for check in out.sources:
+            if check.status in ("waiting", "running"):
+                check.status = "waiting"
+    out.seconds = round(time.monotonic() - out.started, 1)
+    return out
+
+
+def _harvest(profile: Profile, plan: SearchPlan, out: DryRun, clients: dict | None, embedder) -> None:
     from .embeddings import get_embedder
     from .ingestion.worker import IngestResult, Worker
     from .retrieval.store import VectorStore
 
-    start, end, first = run_window(profile)
-    out = progress or DryRun(profile.id, start, end, first, [SourceCheck(s) for s in profile.sources])
+    start, end = out.window_start, out.window_end
     out.checks = readiness(profile)
     out.later = later_steps()
     by_source = {s.source: s for s in out.sources}
@@ -175,13 +199,8 @@ def dry_run(profile: Profile, plan: SearchPlan, clients: dict | None = None, emb
                                                    "are on the topic."))
                 except Exception as exc:  # noqa: BLE001 - the estimate is optional
                     out.checks.append(("warn", f"Could not estimate relevance: {type(exc).__name__}."))
-            out.status = "done"
-        except Exception as exc:  # noqa: BLE001 - shown on the page
-            out.status, out.error = "failed", f"{type(exc).__name__}: {str(exc)[:300]}"
         finally:
             scratch.conn.close()
-    out.seconds = round(time.monotonic() - out.started, 1)
-    return out
 
 
 # ---------------------------------------------------------------- background runs for the web app
@@ -190,14 +209,18 @@ _runs: dict[str, DryRun] = {}
 _lock = threading.Lock()
 
 
-def start(profile: Profile, plan: SearchPlan) -> DryRun:
-    """Start a dry run in a background thread (one per profile) and return its live progress."""
+def start(profile: Profile, plan: SearchPlan, warnings: list[str] | None = None) -> DryRun:
+    """Start a dry run in a background thread (one per profile) and return its live progress.
+
+    The window is worked out here, in the request's thread; the thread only harvests and reports.
+    """
     with _lock:
         current = _runs.get(profile.id)
         if current and current.status == "running":
             return current
         s, e, first = run_window(profile)
-        progress = DryRun(profile.id, s, e, first, [SourceCheck(x) for x in profile.sources])
+        progress = DryRun(profile.id, s, e, first, [SourceCheck(x) for x in profile.sources],
+                          warnings=list(warnings or []))
         _runs[profile.id] = progress
     threading.Thread(target=dry_run, args=(profile, plan), kwargs={"progress": progress}, daemon=True).start()
     return progress

@@ -68,3 +68,36 @@ def test_dry_run_page_view(keys):
     text = str(dry_view(report))
     assert "1 source(s) need a look: github" in text and "Nothing real changes" in text
     assert "What a real run would do next" in text
+
+
+def test_dry_run_setup_failure_never_stays_running(keys, monkeypatch):
+    """agy review of #2: an error before the harvest still ends the dry run as failed, so it cannot block."""
+    p = make_profile(sources=["arxiv"])
+    plan = make_plan(p, use_llm=False)
+    monkeypatch.setattr(dr, "readiness", lambda profile: (_ for _ in ()).throw(RuntimeError("db gone")))
+    progress = dr.DryRun(p.id, *dr.run_window(p)[:2], True, [dr.SourceCheck("arxiv")])
+    out = dr.dry_run(p, plan, clients=clients(), progress=progress)
+    assert out.status == "failed" and "db gone" in out.error
+    assert all(c.status == "waiting" for c in out.sources)
+
+
+def test_dry_run_keeps_edit_warnings_while_polling(keys, monkeypatch):
+    """agy review of #2: warnings about edits live on the dry run, so each progress refresh still shows them."""
+    import functools
+    import time
+
+    offline = functools.partial(dr.dry_run, clients=clients(), embedder=Embedder(mode="fake", backend=hashing_embed))
+    monkeypatch.setattr(dr, "dry_run", offline)  # the background thread uses the offline sources
+
+    from horizonscan.web.pages.profiles import dry_view
+
+    p = make_profile(sources=["arxiv"])
+    plan = make_plan(p, use_llm=False)
+    progress = dr.start(p, plan, warnings=["arxiv: 'language' is not a qualifier this source accepts."])
+    assert "Not used in this dry run" in str(dry_view(progress))
+    for _ in range(100):
+        if dr.latest(p.id).status != "running":
+            break
+        time.sleep(0.1)
+    final = dr.latest(p.id)
+    assert final.status == "done" and "'language' is not a qualifier" in str(dry_view(final))

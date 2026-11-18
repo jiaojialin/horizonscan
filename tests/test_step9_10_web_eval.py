@@ -339,12 +339,42 @@ def test_user_can_edit_the_plan_before_approving(fake_llm, keys):
     q_ids = [{"type": "plan-quals", "source": q.source} for q in edited.queries]
     q_vals = ["; ".join(f"{k}={v}" for k, v in q.qualifiers.items()) for q in edited.queries]
     same = collect_edits(t_ids, t_vals, q_ids, q_vals, ["https://example.org/feed.xml"])
-    assert "Plan approved." in str(approve_with_edits(p.id, *same))
+    ok, msg, _ = approve_with_edits(p.id, *same)
+    assert ok and "Plan approved." in str(msg)
     assert plan_status(p) == "approved"
-    assert "Already approved" in str(approve_with_edits(p.id, *same))
+    ok, msg, _ = approve_with_edits(p.id, *same)
+    assert not ok and "Already approved" in str(msg)  # nothing approved: the page stays on the plan
 
     t_vals[0] = "agent memory, memory sharing, multi-agent LLM"
     changed = collect_edits(t_ids, t_vals, q_ids, q_vals, ["https://example.org/feed.xml"])
-    assert "edits were saved and the plan is approved" in str(approve_with_edits(p.id, *changed))
+    ok, msg, notes = approve_with_edits(p.id, *changed)
+    assert ok and not notes and "edits were saved and the plan is approved" in str(msg)
     assert approved_plan(p).query_for(edited.queries[0].source).terms[-1] == "multi-agent LLM"
     assert latest_plan(p.id).origin == "edited"
+
+
+def test_refused_approval_keeps_edits_and_reports_stripped_ones(fake_llm, keys):
+    """agy review of #2: a refused edit must not refresh the boxes or leave step 2; kept-edit notes stay visible."""
+    from horizonscan.retrieval.search_plan import make_plan, plan_status
+    from horizonscan.web.pages.profiles import approve_with_edits
+
+    p = make_profile()
+    plan = make_plan(p, use_llm=False)
+    queries = {q.source: {"terms": q.terms, "qualifiers": q.qualifiers} for q in plan.queries}
+    queries["arxiv"] = {"terms": [], "qualifiers": {}}
+    ok, msg, _ = approve_with_edits(p.id, queries, plan.feeds)
+    assert not ok and "at least one search term" in str(msg) and "still in the boxes" in str(msg)
+    assert plan_status(p) == "needs approval"
+
+    queries["arxiv"] = {"terms": ["agent memory"], "qualifiers": {"language": "python"}}
+    ok, msg, notes = approve_with_edits(p.id, queries, plan.feeds)
+    assert ok and notes and "not kept" in str(msg) and "'language' is not a qualifier" in str(msg)
+
+
+def test_plan_messages_sit_outside_the_step_panels():
+    from horizonscan.web.pages.profiles import layout
+
+    page = layout("")
+    panels = [c for c in page.children[-1].children if getattr(c, "id", "").startswith("panel-")]
+    assert panels and all("plan-result" not in str(panel) for panel in panels)
+    assert "plan-result" in str(page)
