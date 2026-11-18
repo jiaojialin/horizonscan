@@ -64,6 +64,9 @@ class GeminiBackend:
 
 
 _TOKEN = re.compile(r"[a-z0-9]+")
+_STOP = set("""a an the and or of for to in on with by from at as is are be was were it its this that these those
+we our you your they their can will not no but than then into over under about across between per via key terms
+theme""".split())
 
 
 def hashing_embed(texts: list[str], task: str = "", dims: int | None = None) -> list[list[float]]:
@@ -72,7 +75,7 @@ def hashing_embed(texts: list[str], task: str = "", dims: int | None = None) -> 
     out = []
     for text in texts:
         vec = np.zeros(dims, dtype=np.float32)
-        tokens = _TOKEN.findall(text.lower())
+        tokens = [t for t in _TOKEN.findall(text.lower()) if t not in _STOP and len(t) > 1]
         for tok in tokens:
             h = int(hashlib.md5(tok.encode()).hexdigest(), 16)
             vec[h % dims] += 1.0

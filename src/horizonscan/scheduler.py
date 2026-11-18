@@ -24,9 +24,10 @@ CADENCE = {"daily": timedelta(days=1), "weekly": timedelta(days=7)}
 
 
 def next_due(profile: Profile, storage: Storage) -> datetime | None:
+    """When the profile is next due. None means it has never run, so it is due now."""
     runs = [r for r in storage.find(Run, profile_id=profile.id) if r.mode == "full" and r.status != "queued"]
     if not runs:
-        return datetime.now(timezone.utc)
+        return None
     last = max(r.started_at for r in runs)
     return last + CADENCE[profile.cadence.value]
 
@@ -40,7 +41,7 @@ def due_profiles(storage: Storage | None = None, now: datetime | None = None) ->
         if not p.schedule_on or approved_plan(p, storage) is None or active_run(p.id, storage):
             continue
         due = next_due(p, storage)
-        if due is not None and due <= now:
+        if due is None or due <= now:
             out.append(p)
     return out
 

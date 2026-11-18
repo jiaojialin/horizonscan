@@ -9,6 +9,7 @@ changing the agents or the pipeline.
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import sqlite3
 import threading
@@ -169,13 +170,28 @@ def _col(v: Any) -> Any:
 
 
 _default: Storage | None = None
+_current: contextvars.ContextVar[Storage | None] = contextvars.ContextVar("horizonscan_storage", default=None)
 
 
 def get_storage() -> Storage:
+    """The storage for the current run (see use_storage), else the default database."""
     global _default
+    current = _current.get()
+    if current is not None:
+        return current
     if _default is None:
         _default = Storage()
     return _default
+
+
+@contextmanager
+def use_storage(storage: Storage) -> Iterator[Storage]:
+    """Route every default-storage write (traces, alerts) to this storage, e.g. an evaluation workspace."""
+    token = _current.set(storage)
+    try:
+        yield storage
+    finally:
+        _current.reset(token)
 
 
 def set_storage(storage: Storage | None) -> None:

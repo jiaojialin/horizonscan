@@ -71,9 +71,12 @@ def parse_dt(value: Any) -> datetime | None:
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
     if isinstance(value, (int, float)):
-        if value > 1e12:  # milliseconds
+        if value > 1e11:  # milliseconds
             value = value / 1000
-        return datetime.fromtimestamp(value, tz=timezone.utc)
+        try:
+            return datetime.fromtimestamp(value, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
     if isinstance(value, time.struct_time):
         return datetime(*value[:6], tzinfo=timezone.utc)
     text = str(value).strip()
@@ -108,12 +111,18 @@ def html_text(html: str, max_chars: int = 60000) -> str:
         if len(c.strip()) >= 20:
             hidden.append(f"<!-- {c.strip()[:500]} -->")
         c.extract()
+    hidden_tags = []
     for tag in soup.select('[hidden], [style*="display:none"], [style*="display: none"], [style*="visibility:hidden"]'):
-        txt = tag.get_text(" ", strip=True)
-        if len(txt) >= 20:
-            hidden.append(f"<span hidden>{txt[:500]}</span>")
+        hidden_tags.append(tag.get_text(" ", strip=True))
         tag.decompose()
     root = soup.find("article") or soup.find("main") or soup.body or soup
+    visible = " ".join(root.get_text(" ", strip=True).split())
+    # Sites hide duplicate UI text for responsive layouts. Only text that is hidden and
+    # nowhere visible is kept (marked) for the hold-back check.
+    for txt in hidden_tags:
+        norm = " ".join(txt.split())
+        if len(norm) >= 40 and norm[:80] not in visible:
+            hidden.append(f"<span hidden>{norm[:500]}</span>")
     parts = hidden
     for el in root.find_all(["h1", "h2", "h3", "h4", "p", "li", "pre", "td"]):
         txt = el.get_text(" ", strip=True)
@@ -145,7 +154,28 @@ def page_published(html: str) -> datetime | None:
     time_tag = soup.find("time")
     if time_tag and time_tag.get("datetime"):
         return parse_dt(time_tag["datetime"])
+    # Fallback: the first written date near the top of the page ("Nov 10, 2026").
+    head = " ".join((soup.find("main") or soup.body or soup).get_text(" ", strip=True).split())[:3000]
+    m = TEXT_DATE.search(head)
+    if m:
+        for fmt in ("%b %d, %Y", "%B %d, %Y", "%d %B %Y", "%d %b %Y"):
+            try:
+                return datetime.strptime(m.group(0).replace("Sept", "Sep"), fmt).replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
     return None
+
+
+TEXT_DATE = re.compile(
+    r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.? \d{1,2}, \d{4}\b"
+    r"|\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{4}\b")
+
+
+def is_index_page(html: str, prefix: str) -> bool:
+    """A category or listing page: many links to posts under the same prefix."""
+    soup = BeautifulSoup(html, "lxml")
+    links = {a["href"] for a in soup.find_all("a", href=True) if prefix in a["href"]}
+    return len(links) > 15
 
 
 class SourceClient:
@@ -391,7 +421,8 @@ class OpenReviewClient(SourceClient):
         items: dict[str, Item] = {}
         for term in q.terms[:3]:
             try:
-                notes = client.search_notes(term=term, content="all", group="all", source="forum", limit=25)
+                # Search is ranked by relevance, not date, so ask for many and filter to the window.
+                notes = client.search_notes(term=term, content="all", group="all", source="forum", limit=100)
             except Exception as exc:  # noqa: BLE001 - the client raises its own error types
                 raise SourceError(f"openreview: {exc}") from exc
             for n in notes:
@@ -400,9 +431,11 @@ class OpenReviewClient(SourceClient):
                 title = val("title")
                 if not title:
                     continue
-                published = parse_dt(getattr(n, "pdate", None) or getattr(n, "cdate", None))
-                if not ctx.in_window(published):
+                submitted = parse_dt(getattr(n, "cdate", None))
+                decided = parse_dt(getattr(n, "pdate", None))
+                if not (ctx.in_window(submitted) or ctx.in_window(decided)):
                     continue
+                published = submitted if ctx.in_window(submitted) else decided
                 abstract = val("abstract") or ""
                 if ctx.excluded(title + abstract):
                     continue
@@ -438,6 +471,8 @@ class HuggingFaceClient(SourceClient):
             for m in data:
                 created = parse_dt(m.get("createdAt"))
                 if not ctx.in_window(created) or ctx.excluded(m.get("id", "")):
+                    continue
+                if (m.get("likes") or 0) < int(get_config().ingestion["hf_min_likes"]):
                     continue
                 items.setdefault(m["id"], self.model_item(m, ctx.run_id, fetch_card=len(items) < 10))
         for paper in self.daily_papers(ctx):
@@ -690,6 +725,8 @@ class AnthropicSiteClient(SourceClient):
     name = "anthropic"
     SITEMAP = "https://www.anthropic.com/sitemap.xml"
     ENGINEERING = "https://www.anthropic.com/engineering"
+    NEWS = "https://www.anthropic.com/news"
+    RESEARCH = "https://www.anthropic.com/research"
     PATHS = ("/news/", "/research/", "/engineering/")
 
     def harvest(self, ctx: HarvestContext) -> list[Item]:
@@ -704,26 +741,43 @@ class AnthropicSiteClient(SourceClient):
             if loc and any(p in loc.text for p in self.PATHS[:2]):
                 last = node.find("lastmod")
                 urls[loc.text.strip()] = parse_dt(last.text) if last else None
-        html = fetcher.fetch_index(self.ENGINEERING)
-        if html:
+        # Index pages list the newest posts first. Engineering posts are only on their index page.
+        newest: list[str] = []
+        for index, prefix in ((self.NEWS, "/news/"), (self.RESEARCH, "/research/"), (self.ENGINEERING, "/engineering/")):
+            html = fetcher.fetch_index(index)
+            if not html:
+                continue
             for a in BeautifulSoup(html, "lxml").find_all("a", href=True):
-                href = a["href"]
-                if href.startswith("/engineering/") and len(href) > len("/engineering/"):
-                    urls.setdefault("https://www.anthropic.com" + href.split("?")[0], None)
+                href = a["href"].split("?")[0].split("#")[0]
+                if href.startswith("https://www.anthropic.com"):
+                    href = href.removeprefix("https://www.anthropic.com")
+                if href.startswith(prefix) and len(href) > len(prefix):
+                    url = "https://www.anthropic.com" + href.rstrip("/")
+                    if url not in newest:
+                        newest.append(url)
+                    urls.setdefault(url, None)
         previous = set(ctx.storage.kv_get("anthropic_sitemap", []) or [])
         if previous:
-            candidates = [u for u in urls if u not in previous]
+            candidates = [u for u in newest if u not in previous] + [u for u in urls if u not in previous and u not in newest]
+            limit = int(get_config().polite_fetch["max_pages_per_site"])
         else:
-            # First run: no previous sitemap, so take posts whose lastmod falls in the window.
-            candidates = [u for u, dt in urls.items() if dt is None or ctx.in_window(dt)]
+            # First run: no previous sitemap. Lastmod is an edit date, so start from the index pages'
+            # newest posts, then sitemap entries edited inside the window, newest first.
+            edited = sorted((u for u, dt in urls.items() if dt and ctx.in_window(dt) and u not in newest),
+                            key=lambda u: urls[u], reverse=True)
+            candidates = newest + edited
+            limit = int(get_config().ingestion["anthropic_first_run_pages"])
         ctx.storage.kv_set("anthropic_sitemap", sorted(previous | set(urls)))
         items = []
-        for url in candidates[: get_config().polite_fetch["max_pages_per_site"]]:
+        for url in candidates[:limit]:
             item_id = "web:anthropic.com" + urlparse(url).path.rstrip("/")
             if ctx.storage.exists(Item, item_id):
                 continue
             page = fetcher.fetch(url)
             if not page:
+                continue
+            prefix = next((p for p in self.PATHS if p in url), "/news/")
+            if is_index_page(page, prefix):
                 continue
             published = page_published(page)
             if published is not None and not ctx.in_window(published):

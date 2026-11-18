@@ -47,6 +47,7 @@ retrieval:
   mmr_lambda: 0.7
   relevance_gate: 0.72             # raw cosine similarity of a theme's top chunk
   max_rephrases: 3
+  min_query_topic_similarity: 0.60  # a rephrase must stay on the user's topic (drift guard)
   react_steps_per_theme: 5
   max_chunks_per_item: 2           # per theme
   section_boost: 1.15
@@ -92,6 +93,8 @@ ingestion:
   max_hop_items: 20
   youtube_searches_per_topic: 2
   youtube_cache_hours: 24
+  anthropic_first_run_pages: 25    # first run has no previous sitemap to diff against
+  hf_min_likes: 3                  # drops throwaway models that only match the search term
 
 parsing:
   max_html_papers_per_run: 20      # arXiv asks for 15 s between requests (robots.txt Crawl-delay)

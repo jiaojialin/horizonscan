@@ -111,6 +111,10 @@ REACT_TOOLS = [
 ]
 
 
+def topic_query(profile: Profile) -> str:
+    return f"{profile.name}. {profile.scope} Key terms: {', '.join(profile.include)}."
+
+
 class RetrievalPlanner:
     def __init__(self, profile: Profile, run: Run, *, storage: Storage | None = None,
                  store: VectorStore | None = None, embedder: Embedder | None = None, llm: LLM | None = None,
@@ -163,7 +167,9 @@ class RetrievalPlanner:
         items = {i.item_id: i for i in self.storage.find(Item, item_id=[i for t in top for i in t.item_ids])}
         for theme in top:
             titles = [items[i].title for i in theme.item_ids if i in items][:3]
-            query = f"{theme.label}. " + "; ".join(titles)
+            # The first query is the user's topic, searched within the theme's items, so the gate measures
+            # whether the theme's evidence is relevant to the topic, not how alike the theme's items are.
+            query = topic_query(self.profile)
             chunks, sim = self.search(theme.item_ids, query)
             ev = ThemeEvidence(theme=theme, chunks=chunks, query=query, top_similarity=sim, passed=sim >= gate,
                                queries_tried=[query])
@@ -186,6 +192,8 @@ class RetrievalPlanner:
         max_rephrases = int(self.cfg["max_rephrases"])
         max_steps = int(self.cfg["react_steps_per_theme"])
         scope_ids = list(theme.item_ids)
+        topic_vec = self.embedder.embed_query(topic_query(self.profile), self.run.run_id)
+        min_topic_sim = float(self.cfg["min_query_topic_similarity"])
         tools = REACT_TOOLS if self.followups else [t for t in REACT_TOOLS if t["name"] in
                                                     ("search_chunks", "finish", "give_up")]
         first = (
@@ -216,7 +224,16 @@ class RetrievalPlanner:
                     else:
                         ev.rephrases += 1
                         q = str(args.get("query", ""))[:500]
-                        chunks, sim = self.search(scope_ids, q)
+                        qvec = self.embedder.embed_query(q, self.run.run_id)
+                        drift = float(np.dot(qvec, topic_vec))
+                        if drift < min_topic_sim:
+                            ev.queries_tried.append(q)
+                            results.append({"type": "tool_result", "tool_use_id": tu["id"], "content":
+                                            f"Rejected: this query drifts from the user's topic (similarity "
+                                            f"{drift:.2f} < {min_topic_sim}). Rephrase closer to the topic "
+                                            f"({ev.rephrases}/{max_rephrases} rephrases used)."})
+                            continue
+                        chunks, sim = self.search(scope_ids, q, vector=qvec)
                         ev.queries_tried.append(q)
                         if sim > ev.top_similarity or sim >= gate:
                             ev.chunks, ev.top_similarity, ev.query = chunks, sim, q

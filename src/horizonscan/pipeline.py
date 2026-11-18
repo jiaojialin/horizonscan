@@ -246,6 +246,12 @@ class Pipeline:
                 | RunnableLambda(self.s_check_output) | RunnableLambda(self.s_route))
 
     def run(self, profile: Profile | str, mode: str = "full", run_id: str | None = None) -> Run:
+        from .storage import use_storage
+
+        with use_storage(self.storage):
+            return self._run(profile, mode, run_id)
+
+    def _run(self, profile: Profile | str, mode: str, run_id: str | None) -> Run:
         profile = load_profile(profile) if isinstance(profile, str) else profile
         now = datetime.now(timezone.utc)
         run = self.storage.get(Run, run_id) if run_id else None

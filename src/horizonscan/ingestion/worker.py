@@ -48,12 +48,13 @@ class IngestResult:
 class Worker:
     def __init__(self, storage: Storage | None = None, store: VectorStore | None = None,
                  embedder: Embedder | None = None, clients: dict[str, SourceClient] | None = None,
-                 use_docling: bool = True):
+                 use_docling: bool = True, check_source_keys: bool = True):
         self.storage = storage or get_storage()
         self.store = store or get_store()
         self.embedder = embedder or get_embedder()
         self.clients = clients if clients is not None else make_clients()
         self.use_docling = use_docling
+        self.check_source_keys = check_source_keys  # off for offline snapshot clients
 
     # ------------------------------------------------------------ harvest
 
@@ -68,7 +69,7 @@ class Worker:
             client = self.clients.get(source)
             if client is None:
                 continue
-            if not source_available(source):
+            if self.check_source_keys and not source_available(source):
                 result.skipped_sources.append(source)
                 trace(run.run_id, "harvest", "worker", detail=f"{source}: skipped, key missing")
                 continue
@@ -208,6 +209,18 @@ class Worker:
                     have.add(thread.item_id)
         n = link_items(items)
         trace(run.run_id, "link", "worker", detail=f"{n} cross-source links")
+
+    def adopt(self, item_ids: list[str], profile: Profile, run: Run) -> list[str]:
+        """Assign stored items to a profile, as if its harvest had returned them (evaluation fault tests)."""
+        adopted = []
+        chunk_ids = []
+        for item in self.storage.find(Item, item_id=item_ids):
+            item.profile_runs.setdefault(profile.id, run.run_id)
+            self.storage.put(item)
+            chunk_ids += [c.chunk_id for c in self.storage.find(Chunk, item_id=item.item_id) if not c.held_back]
+            adopted.append(item.item_id)
+        self.store.tag_topic(chunk_ids, profile.id)
+        return adopted
 
     # ------------------------------------------------------------ review actions
 
