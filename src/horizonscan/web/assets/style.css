@@ -152,3 +152,37 @@ html body .dash-checklist label, html body .dash-radioitems label, html body lab
 .dry td { vertical-align: top; }
 .confirm { margin-top: 12px; border: 2px solid var(--accent); border-radius: 10px; padding: 12px 14px; background: var(--panel); }
 .confirm ul { margin: 6px 0 0 18px; padding: 0; }
+
+/* Runs: the run as a flow of stages */
+.flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 16px; }
+@media (min-width: 1280px) { .flow { grid-template-columns: repeat(8, minmax(0, 1fr)); } }
+.flow-node { position: relative; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px;
+  background: var(--bg); cursor: help; }
+.flow-node + .flow-node::before { content: "→"; position: absolute; left: -13px; top: 50%; transform: translateY(-50%);
+  color: var(--muted); font-size: .8rem; }
+.flow-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.flow-mark { width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+  font-size: .72rem; font-weight: 700; border: 2px solid var(--line); color: var(--muted); flex: none; }
+.flow-name { font-weight: 600; font-family: ui-monospace, Menlo, monospace; font-size: .82rem; word-break: break-word; }
+.flow-kind { font-size: .66rem; font-weight: 600; padding: 1px 6px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+.flow-node.kind-agent .flow-kind, .flow-node.kind-agents .flow-kind, .flow-legend .kind-agent { color: var(--accent); border-color: var(--accent); }
+.flow-who { font-size: .75rem; color: var(--muted); margin-top: 4px; }
+.flow-state { font-size: .75rem; margin-top: 6px; font-weight: 600; }
+.flow-note { font-size: .72rem; margin-top: 4px; color: var(--bad); word-break: break-word; }
+.flow-arrow { align-self: center; color: var(--muted); }
+.flow-node.done .flow-mark { background: var(--ok); border-color: var(--ok); color: var(--bg); }
+.flow-node.done .flow-state { color: var(--ok); }
+.flow-node.current { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.flow-node.current .flow-mark { border-color: var(--accent); color: var(--accent); animation: flowpulse 1.4s ease-in-out infinite; }
+.flow-node.current .flow-state { color: var(--accent); }
+.flow-node.failed { border-color: var(--bad); }
+.flow-node.failed .flow-mark { background: var(--bad); border-color: var(--bad); color: var(--bg); }
+.flow-node.failed .flow-state { color: var(--bad); }
+.flow-node.stopped .flow-mark { background: var(--warn); border-color: var(--warn); color: var(--bg); }
+.flow-node.stopped .flow-state { color: var(--warn); }
+.flow-node.skipped, .flow-node.waiting { opacity: .6; }
+.flow-legend { font-size: .72rem; color: var(--muted); margin-top: 8px; }
+@keyframes flowpulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .flow-node.current .flow-mark { animation: none; } }
+@media (max-width: 760px) { .flow { grid-template-columns: 1fr; }
+  .flow-node + .flow-node::before { content: "↓"; left: 14px; top: -14px; transform: none; } }
