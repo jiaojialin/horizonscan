@@ -129,7 +129,9 @@ class DryRun:
     error: str = ""
     started: float = field(default_factory=time.monotonic)
     seconds: float = 0.0
-    gate: float = 0.0
+    # The on-topic threshold is the run's relevance gate, from config, so reused results keep the same
+    # meaning even when nothing new is embedded in this dry run.
+    gate: float = field(default_factory=lambda: float(get_config().retrieval["relevance_gate"]))
 
     @property
     def total(self) -> int:
@@ -278,7 +280,7 @@ def _harvest(profile: Profile, plan: SearchPlan, out: DryRun, clients: dict | No
                     if not items:
                         pass
                     elif embedder is not None or get_secret("GEMINI_API_KEY"):
-                        sims, out.gate = _on_topic(items, profile, embedder or get_embedder())
+                        sims, _ = _on_topic(items, profile, embedder or get_embedder())
                         for check in out.sources:
                             if check.reused:
                                 continue
@@ -339,7 +341,7 @@ def latest(profile_id: str) -> DryRun | None:
               for src, v in saved["sources"].items()]
     out = DryRun(profile_id, datetime.fromisoformat(saved["window_start"]),
                  datetime.fromisoformat(saved["window_end"]), saved.get("first_run", True), checks,
-                 status="done", gate=saved.get("gate", 0.0))
+                 status="done")
     out.later = later_steps()
     out.seconds = 0.0
     return out

@@ -316,7 +316,8 @@ def dry_view(d):
         searched = len(d.sources) - len(d.reused)
         took = f"{searched} source(s) searched in {d.seconds}s" if searched else "nothing needed searching"
         head = html.P([html.B(f"Dry run done ({took}): {d.total} items. "), verdict])
-    gate = f" (topic similarity at least {d.gate:.2f}; a rough guide)" if d.gate else ""
+    has_topic = any(c.on_topic is not None for c in d.sources)
+    gate = f" (topic similarity at least {d.gate:.2f}; a rough guide)" if has_topic else ""
     return html.Div(className="dry", children=[
         html.H3("Dry run", style={"marginTop": 0}), *warnings, head,
         html.P(f"Window: {window}. Nothing real changes: a throwaway database is used, so the index, run history "
@@ -712,12 +713,15 @@ def register(app):
         return dry_view(d), d.status != "running"
 
     @app.callback(Output("dry-view", "children", allow_duplicate=True),
-                  Output("plan-result", "children", allow_duplicate=True), Input("pick-profile", "value"),
+                  Output("plan-result", "children", allow_duplicate=True),
+                  Output("dry-tick", "disabled", allow_duplicate=True), Input("pick-profile", "value"),
                   prevent_initial_call=True)
     def clear_dry_run(pid):
+        """Show the picked profile's dry run; keep polling if it is still going (e.g. after switching back)."""
         from ... import dry_run as dr
 
-        return (dry_view(dr.latest(pid)) if pid else None), None
+        d = dr.latest(pid) if pid else None
+        return dry_view(d), None, not (d is not None and d.status == "running")
 
     @app.callback(Output("action-result", "children"), Output("tick", "data", allow_duplicate=True),
                   Output("profile-table", "children", allow_duplicate=True),

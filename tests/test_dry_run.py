@@ -228,3 +228,37 @@ def test_on_topic_column_lists_the_items(keys):
     page = str(dry_view(report))
     first = (arxiv.on_topic_items or arxiv.off_topic_items)[0]["title"]
     assert first in page and "Details" in page
+
+
+def test_reused_results_keep_the_on_topic_threshold(keys, cfg):
+    """agy review of #2: a dry run that embeds nothing new must not show or save a 0.00 threshold."""
+    from horizonscan.web.pages.profiles import dry_view
+
+    fake = Embedder(mode="fake", backend=hashing_embed)
+    p = make_profile(sources=["arxiv"])
+    plan = make_plan(p, use_llm=False)
+    dr.dry_run(p, plan, clients=clients(), embedder=fake)
+    again = dr.dry_run(p, plan, clients=clients(), embedder=fake)  # everything reused, nothing embedded
+    gate = float(cfg["retrieval"]["relevance_gate"])
+    assert again.reused == ["arxiv"] and again.gate == gate
+    text = str(dry_view(again))
+    assert "0.00" not in text and f"at least {gate:.2f}" in text
+    dr._runs.clear()
+    assert dr.latest(p.id).gate == gate
+
+
+def test_switching_back_to_a_running_dry_run_resumes_polling(keys):
+    """agy review of #2: picking a profile whose dry run is running turns polling back on."""
+    from horizonscan.web.app import create_app
+
+    app = create_app(start_scheduler=False)
+    cb = next(v for k, v in app.callback_map.items() if "dry-tick.disabled" in k and "plan-result" in k)
+    p = make_profile(sources=["arxiv"])
+    dr._runs[p.id] = dr.DryRun(p.id, *dr.run_window(p)[:2], True, [dr.SourceCheck("arxiv", status="running")])
+    try:
+        view, flash, disabled = cb["callback"].__wrapped__(p.id)
+        assert disabled is False and "in progress" in str(view)
+        dr._runs[p.id].status = "done"
+        assert cb["callback"].__wrapped__(p.id)[2] is True
+    finally:
+        dr._runs.pop(p.id, None)
