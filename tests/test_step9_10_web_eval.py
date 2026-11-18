@@ -129,3 +129,55 @@ def test_interrupted_run_does_not_block_schedule(isolated):
     fresh = Run(profile_id=p.id, status="queued")
     get_storage().put(fresh)
     assert active_run(p.id).run_id == fresh.run_id  # within the grace period
+
+
+def test_setup_saves_one_key_at_a_time(monkeypatch):
+    """Each API key row has its own Save button; pressing one saves only that key and clears only its box."""
+    import os
+
+    for name in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)  # restored after the test
+
+    from dash import no_update
+
+    from horizonscan.config import KEYS
+    from horizonscan.web.pages import setup
+
+    ids = [{"type": "api-key", "name": k["name"]} for k in KEYS]
+    n = len(ids)
+    values = [None] * n
+    a, g = [k["name"] for k in KEYS].index("ANTHROPIC_API_KEY"), [k["name"] for k in KEYS].index("GEMINI_API_KEY")
+    values[a], values[g] = "sk-ant-test-1111111111wxyz", "gm-test-typed-not-saved"  # gitleaks:allow (fake)
+    clicks = [None] * n
+    clicks[a] = 1
+
+    statuses, msgs, inputs, sources, notice = setup.save_key({"type": "api-key-save", "name": "ANTHROPIC_API_KEY"},
+                                                      clicks, [None] * n, values, ids)
+    assert os.environ["ANTHROPIC_API_KEY"].endswith("wxyz")
+    assert "GEMINI_API_KEY" not in os.environ  # typed in another row, not saved
+    assert inputs[a] == "" and inputs[g] is no_update  # only the saved box is cleared
+    assert statuses[g] is no_update and "…wxyz" in str(statuses[a])
+    assert "Saved" in str(msgs[a]) and sources is not no_update
+    assert "GEMINI_API_KEY" in str(notice) and "ANTHROPIC_API_KEY" not in str(notice)
+
+    # Enter in a box saves that key too; an empty box says so and saves nothing.
+    submits = [None] * n
+    submits[g] = 1
+    setup.save_key({"type": "api-key", "name": "GEMINI_API_KEY"}, [None] * n, submits, values, ids)
+    assert os.environ["GEMINI_API_KEY"] == "gm-test-typed-not-saved"
+    clicks = [None] * n
+    clicks[0] = 1
+    _, msgs, _, _, _ = setup.save_key({"type": "api-key-save", "name": ids[0]["name"]}, clicks, [None] * n,
+                                   [None] * n, ids)
+    assert msgs[0] == "Paste a value first."
+    # A re-render (no press yet) changes nothing.
+    out = setup.save_key({"type": "api-key-save", "name": ids[0]["name"]}, [None] * n, [None] * n, values, ids)
+    assert out[0] == [no_update] * n and out[3] is no_update
+
+
+def test_setup_callbacks_register():
+    from horizonscan.web.app import create_app
+
+    app = create_app(start_scheduler=False)
+    outputs = " ".join(app.callback_map)
+    assert "api-key-status" in outputs and "save-result" in outputs

@@ -96,3 +96,8 @@ pre { padding: 10px; overflow-x: auto; font-size: .82rem; white-space: pre-wrap;
   .main { padding: 16px; }
   .split { grid-template-columns: 1fr; }
 }
+
+/* Setup: each API key row has its own Save button */
+.key-save { gap: 6px; flex-wrap: nowrap; align-items: center; }
+.key-save input { min-width: 14rem; }
+.nowrap { white-space: nowrap; }
