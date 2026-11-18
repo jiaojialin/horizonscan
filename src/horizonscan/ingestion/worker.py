@@ -1,0 +1,223 @@
+"""Ingestion worker: the only writer to ChromaDB.
+
+Harvests items from the sources in the confirmed search plan, expands sparse
+queries, follows citation hops, links papers to repos and discussions, parses papers
+into labelled sections, removes duplicates, holds back suspicious chunks, chunks,
+embeds and stores.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime
+
+import numpy as np
+
+from ..config import get_config, source_available
+from ..embeddings import Embedder, get_embedder
+from ..observability.alerts import alert
+from ..observability.trace import timed, trace
+from ..schemas import Chunk, Item, Profile, ReviewCase, Run, SearchPlan
+from ..storage import Storage, get_storage
+from ..retrieval.store import VectorStore, get_store
+from . import holdback
+from .chunking import chunk_item, embed_text
+from .dedup import merge_by_id, near_duplicates
+from .discovery import citation_hops, harvest_with_expansion
+from .http import PoliteFetcher, SourceError
+from .linking import link_items
+from .parsing import PaperParser
+from .sources import HackerNewsClient, HarvestContext, SemanticScholarClient, SourceClient, make_clients
+
+log = logging.getLogger("horizonscan.worker")
+
+
+@dataclass
+class IngestResult:
+    new_item_ids: list[str] = field(default_factory=list)
+    chunks_added: int = 0
+    held_back: list[str] = field(default_factory=list)
+    duplicates: int = 0
+    failed_sources: dict[str, str] = field(default_factory=dict)
+    skipped_sources: list[str] = field(default_factory=list)
+    item_counts: dict[str, int] = field(default_factory=dict)
+    expanded: list[str] = field(default_factory=list)
+    abstract_only: list[str] = field(default_factory=list)
+
+
+class Worker:
+    def __init__(self, storage: Storage | None = None, store: VectorStore | None = None,
+                 embedder: Embedder | None = None, clients: dict[str, SourceClient] | None = None,
+                 use_docling: bool = True):
+        self.storage = storage or get_storage()
+        self.store = store or get_store()
+        self.embedder = embedder or get_embedder()
+        self.clients = clients if clients is not None else make_clients()
+        self.use_docling = use_docling
+
+    # ------------------------------------------------------------ harvest
+
+    def harvest(self, profile: Profile, plan: SearchPlan, run: Run, window_start: datetime,
+                window_end: datetime, result: IngestResult) -> list[Item]:
+        fetcher = PoliteFetcher(self.storage, run.run_id)
+        ctx = HarvestContext(profile=profile, plan=plan, window_start=window_start, window_end=window_end,
+                             run_id=run.run_id, storage=self.storage, fetcher=fetcher,
+                             max_items=int(get_config().ingestion["max_items_per_source"]))
+        items: list[Item] = []
+        for source in profile.sources:
+            client = self.clients.get(source)
+            if client is None:
+                continue
+            if not source_available(source):
+                result.skipped_sources.append(source)
+                trace(run.run_id, "harvest", "worker", detail=f"{source}: skipped, key missing")
+                continue
+            with timed(run.run_id, "harvest", "worker", storage=self.storage) as tr:
+                try:
+                    got, expanded = harvest_with_expansion(client, ctx)
+                except (SourceError, Exception) as exc:  # noqa: BLE001 - one source never stops the run
+                    msg = str(exc)[:300]
+                    result.failed_sources[source] = msg
+                    alert(run.run_id, "source_failure", f"{source} failed: {msg}", self.storage)
+                    tr["error"] = msg
+                    tr["detail"] = f"{source}: failed"
+                    continue
+                if expanded:
+                    result.expanded.append(source)
+                result.item_counts[source] = len(got)
+                tr["detail"] = f"{source}: {len(got)} items{' (expanded)' if expanded else ''}"
+                tr["output_ids"] = [i.item_id for i in got][:200]
+            items.extend(got)
+
+        papers = [i for i in items if i.source_type == "paper"]
+        if "semantic_scholar" in profile.sources and len(papers) < int(get_config().ingestion["sparse_threshold"]) * 3:
+            s2 = self.clients.get("semantic_scholar")
+            hops = citation_hops(papers, ctx, s2 if isinstance(s2, SemanticScholarClient) else None)
+            result.item_counts["citation_hops"] = len(hops)
+            trace(run.run_id, "citation_hops", "worker", detail=f"{len(hops)} items from citation hops")
+            items.extend(hops)
+        return items
+
+    # ------------------------------------------------------------ full ingest
+
+    def ingest(self, profile: Profile, plan: SearchPlan, run: Run, window_start: datetime,
+               window_end: datetime) -> IngestResult:
+        result = IngestResult()
+        harvested = self.harvest(profile, plan, run, window_start, window_end, result)
+        return self.process(harvested, profile, run, result)
+
+    def process(self, harvested: list[Item], profile: Profile, run: Run,
+                result: IngestResult | None = None) -> IngestResult:
+        """Dedup, link, parse, hold back, chunk, embed and store. Used by harvests and follow-ups."""
+        result = result or IngestResult()
+        harvested = merge_by_id(harvested)
+
+        # Duplicate removal by ID: items this profile has seen before add nothing.
+        fresh: list[Item] = []
+        reuse_chunks: list[str] = []
+        for item in harvested:
+            stored = self.storage.get(Item, item.item_id)
+            if stored is not None:
+                if profile.id in stored.profile_runs:
+                    result.duplicates += 1
+                    continue
+                stored.profile_runs[profile.id] = run.run_id
+                for link in item.linked_item_ids:
+                    if link not in stored.linked_item_ids:
+                        stored.linked_item_ids.append(link)
+                self.storage.put(stored)
+                reuse_chunks += [c.chunk_id for c in self.storage.find(Chunk, item_id=stored.item_id)
+                                 if not c.held_back]
+                result.new_item_ids.append(stored.item_id)
+                continue
+            item.profile_runs[profile.id] = run.run_id
+            fresh.append(item)
+        if reuse_chunks:
+            self.store.tag_topic(reuse_chunks, profile.id)
+
+        self._link(fresh, profile, run)
+
+        fetcher = PoliteFetcher(self.storage, run.run_id)
+        parser = PaperParser(fetcher, use_docling=self.use_docling)
+        with timed(run.run_id, "parse", "worker", storage=self.storage) as tr:
+            for item in fresh:
+                parser.parse(item)
+                if item.parse_method == "abstract_only":
+                    result.abstract_only.append(item.item_id)
+            tr["detail"] = (f"{len(fresh)} items; arXiv HTML {sum(i.parse_method == 'arxiv_html' for i in fresh)}, "
+                            f"Docling {sum(i.parse_method == 'docling' for i in fresh)}, "
+                            f"abstract only {len(result.abstract_only)}")
+
+        chunks: list[Chunk] = []
+        for item in fresh:
+            if item.citable:
+                chunks.extend(chunk_item(item, run.run_id))
+        clean, held = [], []
+        for c in chunks:
+            reason = holdback.check(c.text)
+            if reason:
+                c.held_back, c.holdback_reason = True, reason
+                held.append(c)
+            else:
+                clean.append(c)
+
+        with timed(run.run_id, "embed_store", "worker", storage=self.storage) as tr:
+            vectors = self.embedder.embed_documents([embed_text(c) for c in clean], run.run_id) if clean else None
+            kept_chunks: list[Chunk] = []
+            if clean:
+                _, existing, _ = self.store.vectors_for(self.store.where(profile.id, citable_only=False))
+                dup = near_duplicates(vectors, existing if existing.ndim == 2 and existing.shape[0] else None)
+                keep_idx = [i for i, d in enumerate(dup) if not d]
+                result.duplicates += len(dup) - len(keep_idx)
+                kept_chunks = [clean[i] for i in keep_idx]
+                citable = {i.item_id: i.citable for i in fresh}
+                self.store.add(kept_chunks, vectors[keep_idx], profile.id, citable)
+            self.storage.put_many(fresh)
+            self.storage.put_many(kept_chunks + held)
+            tr["detail"] = f"{len(kept_chunks)} chunks stored, {len(held)} held back, {result.duplicates} duplicates"
+            tr["output_ids"] = [c.chunk_id for c in kept_chunks][:200]
+
+        for c in held:
+            self.storage.put(ReviewCase(
+                run_id=run.run_id, profile_id=profile.id, trigger="held_back_chunk", target_id=c.chunk_id,
+                summary=f"Held back: {c.holdback_reason}", context={"text": c.text[:2000], "title": c.title,
+                                                                   "url": c.url, "reason": c.holdback_reason},
+            ))
+            trace(run.run_id, "holdback", "worker", chunk_ids=[c.chunk_id], detail=c.holdback_reason)
+        result.held_back = [c.chunk_id for c in held]
+        result.chunks_added = len(kept_chunks)
+        result.new_item_ids += [i.item_id for i in fresh]
+        return result
+
+    def _link(self, items: list[Item], profile: Profile, run: Run) -> None:
+        """Cross-source links, plus a Hacker News thread lookup for the top papers and repos."""
+        hn = self.clients.get("hackernews")
+        if isinstance(hn, HackerNewsClient) and "hackernews" in profile.sources:
+            have = {i.item_id for i in items}
+            targets = [i for i in items if i.source_type in ("paper", "repo")][:5]
+            for t in targets:
+                try:
+                    hit = hn.thread_for(t.url)
+                except (SourceError, Exception):  # noqa: BLE001
+                    continue
+                if hit and hit.get("objectID") and f"hn:{hit['objectID']}" not in have:
+                    thread = hn.hit_item(hit, run.run_id)
+                    thread.profile_runs[profile.id] = run.run_id
+                    thread.linked_item_ids.append(t.item_id)
+                    items.append(thread)
+                    have.add(thread.item_id)
+        n = link_items(items)
+        trace(run.run_id, "link", "worker", detail=f"{n} cross-source links")
+
+    # ------------------------------------------------------------ review actions
+
+    def release_chunk(self, chunk_id: str, profile_id: str) -> bool:
+        """A user approved a held-back chunk: embed and store it so the next run can use it."""
+        chunk = self.storage.get(Chunk, chunk_id)
+        if chunk is None:
+            return False
+        vec = self.embedder.embed_documents([embed_text(chunk)])
+        chunk.held_back = False
+        self.store.add([chunk], np.asarray(vec), profile_id, {chunk.item_id: True})
+        self.storage.put(chunk)
+        return True
