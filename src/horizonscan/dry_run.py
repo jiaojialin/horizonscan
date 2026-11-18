@@ -212,7 +212,9 @@ class TopicScorer:
                 self._q = np.asarray(emb.embed_query(topic_query(self.profile)))
             docs = np.asarray(emb.embed_documents([f"{i.title}. {i.summary}"[:2000] for i in items]))
         except Exception as exc:  # noqa: BLE001 - the estimate is optional
-            self.error = type(exc).__name__
+            from .embeddings import EmbeddingQuotaError
+
+            self.error = str(exc) if isinstance(exc, EmbeddingQuotaError) else type(exc).__name__
             return
         sims = {i.item_id: float(s) for i, s in zip(items, docs @ self._q)}
         ranked = sorted(items, key=lambda i: -sims[i.item_id])
