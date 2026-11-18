@@ -107,7 +107,8 @@ class PaperParser:
         self.max_chars = int(cfg["max_text_chars"])
 
     def parse(self, item: Item) -> Item:
-        if item.source_type != "paper" or item.sections:
+        already = item.parse_method in ("arxiv_html", "docling", "abstract_only")  # e.g. a snapshot item
+        if item.source_type != "paper" or item.sections or already:
             if not item.parse_method:
                 item.parse_method = "api"
             return item

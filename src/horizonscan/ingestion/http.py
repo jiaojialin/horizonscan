@@ -6,10 +6,12 @@ at most 50 pages per site per run, and never fetch the same URL twice.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import logging
 import threading
 import time
+import zlib
 from typing import Any
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
@@ -119,13 +121,20 @@ class PoliteFetcher:
     def already_fetched(self, url: str) -> bool:
         return self.storage.kv_get(self._seen_key(url)) is not None
 
+    def cached(self, url: str) -> str | None:
+        """The page HTML from its one fetch, so another profile can read it without fetching again."""
+        rec = self.storage.kv_get(self._seen_key(url)) or {}
+        blob = rec.get("html_z")
+        return zlib.decompress(base64.b64decode(blob)).decode("utf-8", "replace") if blob else None
+
     def fetch(self, url: str, *, allow_refetch: bool = False, binary: bool = False) -> str | bytes | None:
         """Return the page HTML (or bytes), or None when policy forbids it or it fails."""
         host = urlparse(url).netloc
         with self._lock:
             if not allow_refetch and self.already_fetched(url):
-                log.info("skip %s: fetched before", url)
-                return None
+                page = None if binary else self.cached(url)
+                log.info("%s %s: fetched before", "cached" if page else "skip", url)
+                return page
             if self._count.get(host, 0) >= self.max_pages:
                 log.info("skip %s: page cap for %s", url, host)
                 return None
@@ -143,7 +152,10 @@ class PoliteFetcher:
             log.info("fetch failed %s: %s", url, exc)
             return None
         if not allow_refetch:
-            self.storage.kv_set(self._seen_key(url), {"url": url, "status": resp.status_code, "run_id": self.run_id})
+            rec = {"url": url, "status": resp.status_code, "run_id": self.run_id}
+            if not binary and resp.status_code < 400:
+                rec["html_z"] = base64.b64encode(zlib.compress(resp.text.encode("utf-8"), 6)).decode("ascii")
+            self.storage.kv_set(self._seen_key(url), rec)
         if resp.status_code >= 400:
             return None
         return resp.content if binary else resp.text

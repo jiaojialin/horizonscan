@@ -36,6 +36,7 @@ log = logging.getLogger("horizonscan.worker")
 class IngestResult:
     new_item_ids: list[str] = field(default_factory=list)
     chunks_added: int = 0
+    chunks_reused: int = 0  # chunks another profile stored, now tagged for this one
     held_back: list[str] = field(default_factory=list)
     duplicates: int = 0
     failed_sources: dict[str, str] = field(default_factory=dict)
@@ -91,9 +92,11 @@ class Worker:
             items.extend(got)
 
         papers = [i for i in items if i.source_type == "paper"]
-        if "semantic_scholar" in profile.sources and len(papers) < int(get_config().ingestion["sparse_threshold"]) * 3:
-            s2 = self.clients.get("semantic_scholar")
-            hops = citation_hops(papers, ctx, s2 if isinstance(s2, SemanticScholarClient) else None)
+        s2 = self.clients.get("semantic_scholar")
+        # Hops need the real Semantic Scholar client; injected offline clients (tests, replay) never reach it.
+        if isinstance(s2, SemanticScholarClient) and "semantic_scholar" in profile.sources \
+                and len(papers) < int(get_config().ingestion["sparse_threshold"]) * 3:
+            hops = citation_hops(papers, ctx, s2)
             result.item_counts["citation_hops"] = len(hops)
             trace(run.run_id, "citation_hops", "worker", detail=f"{len(hops)} items from citation hops")
             items.extend(hops)
@@ -105,7 +108,14 @@ class Worker:
                window_end: datetime) -> IngestResult:
         result = IngestResult()
         harvested = self.harvest(profile, plan, run, window_start, window_end, result)
-        return self.process(harvested, profile, run, result)
+        result = self.process(harvested, profile, run, result)
+        # Items whose held-back chunk the user approved since the last run join this run.
+        key = f"released:{profile.id}"
+        released = [i for i in (self.storage.kv_get(key, []) or []) if i not in result.new_item_ids]
+        if released:
+            result.new_item_ids += released
+            self.storage.kv_set(key, [])
+        return result
 
     def process(self, harvested: list[Item], profile: Profile, run: Run,
                 result: IngestResult | None = None) -> IngestResult:
@@ -135,6 +145,7 @@ class Worker:
             fresh.append(item)
         if reuse_chunks:
             self.store.tag_topic(reuse_chunks, profile.id)
+            result.chunks_reused += len(reuse_chunks)
 
         self._link(fresh, profile, run)
 
@@ -186,7 +197,7 @@ class Worker:
             ))
             trace(run.run_id, "holdback", "worker", chunk_ids=[c.chunk_id], detail=c.holdback_reason)
         result.held_back = [c.chunk_id for c in held]
-        result.chunks_added = len(kept_chunks)
+        result.chunks_added += len(kept_chunks)
         result.new_item_ids += [i.item_id for i in fresh]
         return result
 
@@ -233,4 +244,8 @@ class Worker:
         chunk.held_back = False
         self.store.add([chunk], np.asarray(vec), profile_id, {chunk.item_id: True})
         self.storage.put(chunk)
+        key = f"released:{profile_id}"
+        pending = self.storage.kv_get(key, []) or []
+        if chunk.item_id not in pending:
+            self.storage.kv_set(key, pending + [chunk.item_id])
         return True

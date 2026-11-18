@@ -129,7 +129,7 @@ def build_snapshot(topics: list[Profile], rec: Recording, clients: dict | None =
         storage.put(run)
         manifest["topics"][profile.id] = {
             "run_id": run.run_id, "item_ids": res.new_item_ids, "item_counts": res.item_counts,
-            "chunks_added": res.chunks_added, "held_back": res.held_back, "failed_sources": res.failed_sources,
+            "chunks_added": res.chunks_added + res.chunks_reused, "held_back": res.held_back, "failed_sources": res.failed_sources,
             "skipped_sources": res.skipped_sources, "seconds": round(time.monotonic() - t0, 1),
         }
     (p["snapshot"] / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -334,7 +334,8 @@ def fault_tests(topics: list[Profile], off_topic: Profile, manifest: dict[str, A
     # 5. Budget hit: the call budget is set low; the controller returns the best branch so far.
     cfg = get_config()
     saved = cfg["tot"]["llm_call_budget"]
-    cfg["tot"]["llm_call_budget"] = 12
+    # 6 calls are always exceeded: depth 1 alone uses 4 (one outline call and three Critic calls).
+    cfg["tot"]["llm_call_budget"] = 6
     try:
         storage, store, _ = workspace("fault-budget_hit")
         pipe = Pipeline(storage=storage, store=store, embedder=rec.embedder, llm=rec.llm,
@@ -347,8 +348,10 @@ def fault_tests(topics: list[Profile], off_topic: Profile, manifest: dict[str, A
     alerts = [a.kind for a in storage.find(Alert, run_id=run.run_id)]
     synth = [t for t in storage.find(TraceRecord, run_id=run.run_id) if t.step == "tot_done"]
     returned = bool(synth and synth[0].output_ids)
-    results.append({"test": "budget_hit", "expected": "The controller returns the best branch so far and logs the budget hit.",
-                    "observed": f"status={run.status}; budget alert={'budget_hit' in alerts}; best branch returned={returned}",
+    results.append({"test": "budget_hit",
+                    "expected": "The controller stops at the budget, logs the budget hit, and returns the best draft "
+                                "that passed so far, or the fallback summary when none did.",
+                    "observed": f"status={run.status}; budget alert={'budget_hit' in alerts}; draft returned={returned}",
                     "passed": "budget_hit" in alerts and (returned or run.status == "fallback")})
     snap.close()
     return results

@@ -369,9 +369,11 @@ class GitHubClient(SourceClient):
             item_id=f"github:{full.lower()}", source="github", source_type="repo",
             url=r.get("html_url") or f"https://github.com/{full}", title=full,
             authors=[(r.get("owner") or {}).get("login", "")],
-            published_at=parse_dt(r.get("created_at")), summary=r.get("description") or "",
+            # An older repo with new pushes is new activity: date it by its last push.
+            published_at=parse_dt(r.get("pushed_at")) or parse_dt(r.get("created_at")),
+            summary=r.get("description") or "",
             sections=sections, run_id=run_id, feed="github", parse_method="api",
-            extra={"stars": r.get("stargazers_count"), "pushed_at": r.get("pushed_at"),
+            extra={"stars": r.get("stargazers_count"), "created_at": r.get("created_at"),
                    "topics": r.get("topics", [])},
         )
 
@@ -756,7 +758,9 @@ class AnthropicSiteClient(SourceClient):
                     if url not in newest:
                         newest.append(url)
                     urls.setdefault(url, None)
-        previous = set(ctx.storage.kv_get("anthropic_sitemap", []) or [])
+        # The sitemap baseline is per profile, so a second profile still sees posts the first one skipped.
+        baseline_key = f"anthropic_sitemap:{ctx.profile.id}"
+        previous = set(ctx.storage.kv_get(baseline_key, []) or [])
         if previous:
             candidates = [u for u in newest if u not in previous] + [u for u in urls if u not in previous and u not in newest]
             limit = int(get_config().polite_fetch["max_pages_per_site"])
@@ -767,11 +771,16 @@ class AnthropicSiteClient(SourceClient):
                             key=lambda u: urls[u], reverse=True)
             candidates = newest + edited
             limit = int(get_config().ingestion["anthropic_first_run_pages"])
-        ctx.storage.kv_set("anthropic_sitemap", sorted(previous | set(urls)))
+        ctx.storage.kv_set(baseline_key, sorted(previous | set(urls)))
         items = []
         for url in candidates[:limit]:
             item_id = "web:anthropic.com" + urlparse(url).path.rstrip("/")
-            if ctx.storage.exists(Item, item_id):
+            stored = ctx.storage.get(Item, item_id)
+            if stored is not None:
+                # Stored by another profile: return it so the worker tags it for this profile.
+                if ctx.in_window(stored.published_at) and ctx.matches(f"{stored.title} {stored.text[:5000]}",
+                                                                      ctx.query(self.name).terms):
+                    items.append(stored.model_copy(update={"profile_runs": {}}))
                 continue
             page = fetcher.fetch(url)
             if not page:

@@ -162,9 +162,15 @@ class ArtificialAnalysisClient(SourceClient):
                         key=lambda r: -r["intelligence_index"])
         for i, r in enumerate(ranked, 1):
             r["rank"] = i
-        previous = ctx.storage.kv_get("aa_snapshot", {}) or {}
-        diff = diff_snapshots(previous.get("rows", []), ranked)
-        ctx.storage.kv_set("aa_snapshot", {"date": today, "rows": ranked})
+        # Snapshots are kept by date. Every run on the same day diffs against the latest earlier day,
+        # so several profiles harvesting on one day see the same changes.
+        dates = ctx.storage.kv_get("aa_snapshot_dates", []) or []
+        earlier = sorted(d for d in dates if d < today)
+        previous = ctx.storage.kv_get(f"aa_snapshot:{earlier[-1]}", {}) if earlier else {}
+        diff = diff_snapshots((previous or {}).get("rows", []), ranked)
+        if today not in dates:
+            ctx.storage.kv_set(f"aa_snapshot:{today}", {"date": today, "rows": ranked})
+            ctx.storage.kv_set("aa_snapshot_dates", sorted(dates + [today]))
 
         def fmt(r: Row) -> str:
             price = f"${r['price_blended']:.2f} per 1M tokens (blended)" if r["price_blended"] is not None else "price n/a"

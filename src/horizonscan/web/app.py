@@ -58,8 +58,13 @@ def create_app(start_scheduler: bool = True) -> dash.Dash:
         run = get_storage().get(Run, run_id)
         if run is None:
             abort(404)
-        path = Path(digest.report_path) if digest and digest.report_path else None
-        if path is None or not path.exists():
+        if digest and digest.report_path:
+            path = Path(digest.report_path)
+        else:  # a run that failed before its digest still writes a report
+            from ..digest.render import digest_dir
+
+            path = digest_dir(run.profile_id, run) / "report.html"
+        if not path.exists():
             abort(404)
         return send_file(path)
 

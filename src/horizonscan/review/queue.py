@@ -28,10 +28,34 @@ def digest_for_run(run_id: str, storage: Storage) -> Digest | None:
     return found[0] if found else None
 
 
+def chunks_for(chunk_ids: list[str], storage: Storage) -> dict[str, dict]:
+    """Chunk dicts as the output checker and renderer expect them, with the publisher from the item.
+
+    Reads the vector store, and falls back to the SQLite chunk records when it is unavailable.
+    """
+    from ..retrieval.store import get_store
+    from ..schemas import Item
+
+    try:
+        got = get_store().get(list(chunk_ids))
+    except Exception:  # noqa: BLE001 - the SQLite fallback below covers it
+        got = {}
+    out: dict[str, dict] = {}
+    for cid in chunk_ids:
+        c = storage.get(Chunk, cid)
+        if c is None and cid not in got:
+            continue
+        base = got.get(cid) or {"chunk_id": cid, "text": c.text,
+                                "meta": {"item_id": c.item_id, "title": c.title, "source": c.source,
+                                         "source_type": c.source_type, "section": c.section, "url": c.url}}
+        item = storage.get(Item, base["meta"]["item_id"])
+        out[cid] = {**base, "publisher": item.authors[0] if item and item.authors else ""}
+    return out
+
+
 def edit_claim(claim_id: str, new_text: str, storage: Storage | None = None) -> Claim:
     """An edited claim must still cite a chunk and pass the output check again."""
     from ..guardrails.output_checks import CheckReport, check_claim
-    from ..retrieval.store import get_store
 
     storage = storage or get_storage()
     claim = storage.get(Claim, claim_id)
@@ -39,14 +63,7 @@ def edit_claim(claim_id: str, new_text: str, storage: Storage | None = None) -> 
         raise KeyError(claim_id)
     if not claim.chunk_ids:
         raise ValueError("the claim cites no chunk")
-    got = get_store().get(claim.chunk_ids)
-    chunks = {cid: {**v, "publisher": ""} for cid, v in got.items()}
-    if not chunks:  # chunk text from SQLite when the vector store is unavailable
-        for cid in claim.chunk_ids:
-            c = storage.get(Chunk, cid)
-            if c:
-                chunks[cid] = {"chunk_id": cid, "text": c.text, "meta": {"item_id": c.item_id, "title": c.title,
-                                                                           "source_type": c.source_type, "url": c.url}}
+    chunks = chunks_for(claim.chunk_ids, storage)
     rep = CheckReport()
     checked = check_claim(new_text, claim.chunk_ids, chunks, claim.theme_id, rep)
     if checked.check_result == "dropped":
@@ -56,6 +73,11 @@ def edit_claim(claim_id: str, new_text: str, storage: Storage | None = None) -> 
     claim.check_note = "edited by the user"
     storage.put(claim)
     return claim
+
+
+def ordered_claims(digest: Digest, storage: Storage) -> list[Claim]:
+    found = {c.claim_id: c for c in storage.find(Claim, digest_id=digest.digest_id)}
+    return [found[c] for c in digest.claim_ids if c in found]
 
 
 def decide(case_id: str, decision: str, edit: str | None = None, storage: Storage | None = None,
@@ -100,6 +122,8 @@ def decide(case_id: str, decision: str, edit: str | None = None, storage: Storag
     case.decided_at = datetime.now(timezone.utc)
     storage.put(case)
     if digest:
+        # Edited summary claims change the summary that the email and the Digests page show.
+        digest.summary = " ".join(c.text for c in ordered_claims(digest, storage) if c.theme_id is None)
         storage.put(digest)
         _rerender(digest, storage)
     if run:
@@ -116,19 +140,14 @@ def _rerender(digest: Digest, storage: Storage) -> None:
     """Rewrite digest.md after a decision so the saved file matches the web app."""
     from ..digest.render import render_markdown
     from ..profiles import load_profile
-    from ..retrieval.store import get_store
 
     run = storage.get(Run, digest.run_id)
     try:
         profile = load_profile(digest.profile_id)
     except (FileNotFoundError, ValueError):
         return
-    claims = [c for c in storage.find(Claim, digest_id=digest.digest_id) if c.claim_id in digest.claim_ids]
-    ids = sorted({cid for c in claims for cid in c.chunk_ids})
-    try:
-        chunks = get_store().get(ids)
-    except Exception:  # noqa: BLE001
-        chunks = {}
+    claims = ordered_claims(digest, storage)
+    chunks = chunks_for(sorted({cid for c in claims for cid in c.chunk_ids}), storage)
     checked = {"themes": []} if claims else None
     md = render_markdown(digest, profile, run, claims, chunks, checked, storage)
     if digest.markdown_path:

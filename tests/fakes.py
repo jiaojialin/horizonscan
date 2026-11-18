@@ -42,8 +42,10 @@ class FakeLLM:
     """Callable backend for LLM(mode="fake"). Behaviour can be tuned per test."""
 
     def __init__(self, *, critic_scores=(0.9, 0.9, 0.9), wrong_number: bool = False, contradict: bool = False,
-                 gate_queries_pass: bool = True, assistant_feed: str | None = None, new_best: bool = False):
+                 gate_queries_pass: bool = True, assistant_feed: str | None = None, new_best: bool = False,
+                 draft_scores=None):
         self.critic_scores = critic_scores
+        self.draft_scores = draft_scores  # scores for final drafts only, when set
         self.wrong_number = wrong_number
         self.contradict = contradict
         self.gate_queries_pass = gate_queries_pass
@@ -70,7 +72,8 @@ class FakeLLM:
         chunk_ids = list(dict.fromkeys(CHUNK_RE.findall(text)))
         theme_ids = list(dict.fromkeys(THEME_RE.findall(text))) or ["t1"]
         if role == "critic":
-            f, c, l = self.critic_scores
+            is_draft = "(final digest draft)" in text
+            f, c, l = self.draft_scores if (is_draft and self.draft_scores) else self.critic_scores
             verdicts = [{"claim": "x", "chunk_ids": chunk_ids[:1],
                          "verdict": "contradicted" if self.contradict else "supported"}]
             return _resp(json.dumps({"factuality": f, "completeness": c, "logical_flow": l, "verdicts": verdicts,

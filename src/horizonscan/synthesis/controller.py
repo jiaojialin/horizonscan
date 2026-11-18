@@ -5,7 +5,8 @@ surviving outline. Depth 3: 1 final draft per surviving mapping. After each dept
 Critic scores each branch; a branch below the threshold, or with a contradicted claim,
 is pruned, and the beam keeps the top 2. Branches within the tie margin are ordered by
 citation density. When a depth leaves no branch, the controller backtracks once to the
-best pruned branch. At the call budget it returns the best branch so far.
+best pruned outline or mapping. At the call budget it returns the best draft that passed so far,
+or nothing (the run then sends the fallback summary).
 
 Design note (changed during implementation): the plan had the CrewAI agents call the
 branch-state MCP tools themselves. Tool calls cost an LLM round trip each and would
@@ -113,19 +114,27 @@ class BeamController:
               detail=reason or "kept")
         return self.storage.get(Branch, node.node_id)
 
-    def _beam(self, depth: int) -> list[Branch]:
-        active = [Branch.model_validate(n) for n in self.branches.get_active_beam(self.run.run_id, depth)]
-        beam = self._sort_key(active)[: self.beam_width]
-        for extra in self._sort_key(active)[self.beam_width:]:
-            self.branches.prune_node(extra.node_id, "outside the beam")
-        return beam
+    def _beam(self, depth: int, candidate_ids: set[str]) -> list[Branch]:
+        """The top beam_width among the children created in this pass (read back through the MCP server).
 
-    def _backtrack(self, depth: int) -> list[Branch]:
-        """Revive the best pruned branch (not one that contradicts a chunk) at this depth or above."""
+        Restricting to this pass's children keeps nodes from an earlier pass (left active before a
+        backtrack) from crowding out the backtracked branch's children.
+        """
+        active = [Branch.model_validate(n) for n in self.branches.get_active_beam(self.run.run_id, depth)]
+        active = [n for n in active if n.node_id in candidate_ids]
+        ranked = self._sort_key(active)
+        for extra in ranked[self.beam_width:]:
+            self.branches.prune_node(extra.node_id, "outside the beam")
+        return ranked[: self.beam_width]
+
+    def _backtrack(self) -> list[Branch]:
+        """Revive the best pruned outline or mapping. A draft that failed the final gate is never revived,
+        and neither is a branch that contradicts a chunk."""
         if self.backtracks_left <= 0:
             return []
+        depth_max = len(self.branching)
         candidates = [n for n in self.branches.all_nodes(self.run.run_id)
-                      if n.status == "pruned" and n.depth <= depth and n.total_score is not None
+                      if n.status == "pruned" and n.depth < depth_max and n.total_score is not None
                       and not (n.prune_reason or "").startswith("contradicts")]
         if not candidates:
             return []
@@ -137,11 +146,12 @@ class BeamController:
               scores={"total": best.total_score or 0}, detail=f"revived depth-{best.depth} branch")
         return [self.storage.get(Branch, best.node_id)]
 
-    def _best_so_far(self) -> Branch | None:
-        scored = [n for n in self.branches.all_nodes(self.run.run_id) if n.total_score is not None]
-        drafts = [n for n in scored if n.depth == len(self.branching)]
-        pool = [n for n in drafts if n.status != "pruned"] or drafts or [n for n in scored if n.status != "pruned"]
-        return self._sort_key(pool)[0] if pool else None
+    def _best_draft(self) -> Branch | None:
+        """The best final draft that passed the Critic (never a pruned one)."""
+        depth_max = len(self.branching)
+        drafts = [n for n in self.branches.all_nodes(self.run.run_id)
+                  if n.depth == depth_max and n.total_score is not None and n.status in ("active", "selected")]
+        return self._sort_key(drafts)[0] if drafts else None
 
     # ------------------------------------------------------------ the search
 
@@ -164,37 +174,30 @@ class BeamController:
         depth = 1
         try:
             while depth <= depth_max:
+                created: set[str] = set()
                 for parent in frontier:
-                    self.expand(parent, depth)
-                beam = self._beam(depth)
-                if not beam:
-                    revived = self._backtrack(depth)
-                    if not revived:
-                        break
-                    node = revived[0]
-                    if node.depth == depth_max:
-                        beam = revived
-                    else:
-                        frontier, depth = revived, node.depth + 1
-                        continue
-                if depth == depth_max:
+                    created |= {c.node_id for c in self.expand(parent, depth)}
+                beam = self._beam(depth, created)
+                if beam and depth == depth_max:
                     break
-                frontier = beam
-                depth += 1
+                if beam:
+                    frontier, depth = beam, depth + 1
+                    continue
+                revived = self._backtrack()
+                if not revived:
+                    break
+                frontier, depth = revived, revived[0].depth + 1
         except BudgetExceeded as exc:
             self.result.budget_hit = True
             alert(self.run.run_id, "budget_hit", f"synthesis stopped at the call budget: {exc}", self.storage)
         except LLMError as exc:
             self.result.failure = str(exc)
             alert(self.run.run_id, "schema_failure", f"synthesis: {exc}", self.storage)
-        best = self._best_so_far()
-        if best is not None and best.depth == depth_max and best.status != "pruned":
+        # At the budget too, only a draft that passed the Critic is returned; otherwise the run falls back.
+        best = self._best_draft()
+        if best is not None:
             self.branches.select(best.node_id)
-            best = self.storage.get(Branch, best.node_id)
-            self.result.best = best
-        elif best is not None and self.result.budget_hit and best.depth == depth_max:
-            # At the budget, the best draft so far is returned even if it was pruned; checks still run.
-            self.result.best = best
+            self.result.best = self.storage.get(Branch, best.node_id)
         self.result.calls = self.llm.budget.used(self.run.run_id, "synthesis")
         self.result.nodes = self.branches.all_nodes(self.run.run_id)
         trace(self.run.run_id, "tot_done", "controller",

@@ -14,7 +14,9 @@ from typing import Any
 
 from ..schemas import Claim
 
-NUMBER = re.compile(r"(?<![\w.])[-+]?\$?\d+(?:[.,]\d+)*(?:\s?(?:%|x|×|k|K|M|B|bn|ms|s))?(?![\w.])")
+# A number may end a sentence ("reaches 62.3."), so the lookahead only rejects a following word character
+# or a decimal point that continues the number.
+NUMBER = re.compile(r"(?<![\w.])[-+]?\$?\d+(?:[.,]\d+)*(?:\s?(?:%|x|×|k|K|M|B|bn|ms|s))?(?!\w|[.,]\d)")
 PAPER_ID = re.compile(r"\b(\d{4}\.\d{4,5})(?:v\d+)?\b")
 NEW_BEST = re.compile(r"state[- ]of[- ]the[- ]art|\bSOTA\b|new best|best[- ]ever|new record|outperforms? all|"
                       r"tops the|first place|ranks? first|now first|#1\b|number one|leads? the leaderboard", re.I)
@@ -24,12 +26,14 @@ YEARS = re.compile(r"^(19|20)\d{2}$")
 
 
 def numbers_in(text: str) -> list[str]:
+    """Numbers stated in a claim. Paper IDs are checked separately (PAPER_ID), so they are removed first."""
+    text = PAPER_ID.sub(" ", text)
     out = []
     for m in NUMBER.finditer(text):
         tok = m.group(0).strip()
         core = re.sub(r"[^\d.,]", "", tok).strip(".,")
-        if not core or (len(core) == 1 and core in "0123456789" and "%" not in tok):
-            continue  # single digits ("3 themes", "1 model") are counts, not results
+        if not core or (len(core) == 1 and tok.strip() == core):
+            continue  # a bare single digit ("3 themes") is a count; "3x" or "5%" is a result
         out.append(core)
     return out
 

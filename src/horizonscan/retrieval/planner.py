@@ -141,8 +141,10 @@ class RetrievalPlanner:
         """Fetch fetch_k chunks for the theme, rank and pick k with MMR. Returns (chunks, top raw similarity)."""
         if vector is None:
             vector = self.embedder.embed_query(query or "", self.run.run_id)
-        where = self.store.where(self.profile.id, since_ts=self.window_start_ts, citable_only=True,
-                                 item_ids=theme_item_ids or None)
+        # A theme's items are this run's items (plus follow-ups), so the date filter applies only to an
+        # unscoped search; it would hide repos pushed in the window and follow-up items.
+        where = self.store.where(self.profile.id, since_ts=None if theme_item_ids else self.window_start_ts,
+                                 citable_only=True, item_ids=theme_item_ids or None)
         cands = self.store.query(vector, int(self.cfg["fetch_k"]), where)
         if not cands:
             return [], 0.0
