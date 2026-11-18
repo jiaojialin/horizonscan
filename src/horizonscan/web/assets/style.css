@@ -48,6 +48,10 @@ h3 { font-size: 1rem; margin: 18px 0 8px; }
 table.t { border-collapse: collapse; width: 100%; font-size: .92rem; }
 table.t th, table.t td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 table.t th { color: var(--muted); font-weight: 600; }
+table.t tr.pick-row { cursor: pointer; }
+table.t tr.pick-row:hover td { background: var(--chip); }
+table.t tr.pick-row.selected td { background: var(--chip); }
+table.t tr.pick-row.selected td:first-child { box-shadow: 3px 0 0 var(--accent) inset; }
 .btn { border: 1px solid var(--line); background: var(--panel); color: var(--fg); padding: 6px 12px; border-radius: 7px;
   cursor: pointer; font: inherit; }
 .btn:hover { border-color: var(--accent); }
