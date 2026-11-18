@@ -33,7 +33,13 @@ def test_planner_plan_is_sanitised(fake_llm, isolated):
     p = make_profile()
     plan = make_plan(p)
     assert {q.source for q in plan.queries} == set(p.sources)
-    assert "https://rss.arxiv.org/rss/cs.MA" in plan.feeds
+    # The arxiv source searches arXiv directly, so its category feeds are left out of RSS.
+    assert "arxiv" in p.sources and not any("rss.arxiv.org" in f for f in plan.feeds)
+    assert "https://openai.com/news/rss.xml" in plan.feeds  # lab and news feeds stay
+    no_arxiv = make_profile(id="no-arxiv", sources=["rss", "github"])
+    assert "https://rss.arxiv.org/rss/cs.MA" in make_plan(no_arxiv).feeds
+    own = make_profile(id="own-feed", feeds=["https://rss.arxiv.org/rss/cs.RO"])
+    assert "https://rss.arxiv.org/rss/cs.RO" in make_plan(own).feeds  # the user's own feeds are kept
     draft = PlanDraft.model_validate({"queries": [{"source": "arxiv", "terms": ["a"], "qualifiers": [
         {"key": "categories", "value": "cs.AI,bogus"}, {"key": "url", "value": "http://evil"}]}],
         "arxiv_feed_categories": ["cs.XX"], "rationale": ""})

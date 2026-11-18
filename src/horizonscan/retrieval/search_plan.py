@@ -129,7 +129,7 @@ def make_plan(profile: Profile, llm: LLM | None = None, storage: Storage | None 
     draft = sanitise(draft or deterministic_plan(profile), profile)
     feeds = []
     if "rss" in profile.sources:
-        feeds = [u for u, _ in default_feeds(draft.arxiv_feed_categories)] + list(profile.feeds)
+        feeds = plan_feeds(profile, draft.arxiv_feed_categories)
     plan = SearchPlan(
         profile_id=profile.id, fingerprint=profile.fingerprint,
         queries=[SourceQuery(source=q.source, terms=q.terms, qualifiers={x.key: x.value for x in q.qualifiers})
@@ -141,6 +141,19 @@ def make_plan(profile: Profile, llm: LLM | None = None, storage: Storage | None 
     )
     storage.put(plan)
     return plan
+
+
+def plan_feeds(profile: Profile, arxiv_categories: list[str] | None = None) -> list[str]:
+    """The default feeds for a plan, plus the profile's own feeds.
+
+    When the profile uses the arxiv source, the arXiv category feeds are left out: the arxiv source
+    already searches arXiv over the whole window, newest first, and the feeds only add the latest
+    announcement day. Feeds the user put in the profile are always kept, and the user can add the
+    arXiv feeds back by editing the plan's feed list.
+    """
+    skip_papers = "arxiv" in profile.sources
+    defaults = [u for u, kind in default_feeds(arxiv_categories) if not (skip_papers and kind == "paper")]
+    return list(dict.fromkeys(defaults + list(profile.feeds)))
 
 
 MAX_EDITED_TERMS = 12

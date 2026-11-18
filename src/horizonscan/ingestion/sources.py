@@ -697,7 +697,12 @@ class RSSClient(SourceClient):
     name = "rss"
 
     def harvest(self, ctx: HarvestContext) -> list[Item]:
-        feeds = ctx.plan.feeds or [u for u, _ in default_feeds()] + list(ctx.profile.feeds)
+        if ctx.plan.feeds:
+            feeds = ctx.plan.feeds
+        else:  # an old plan with no feed list: the same defaults a new plan gets
+            from ..retrieval.search_plan import plan_feeds
+
+            feeds = plan_feeds(ctx.profile)
         terms = ctx.query(self.name).terms
         fetcher = ctx.fetcher or PoliteFetcher(ctx.storage, ctx.run_id)
         items: dict[str, Item] = {}

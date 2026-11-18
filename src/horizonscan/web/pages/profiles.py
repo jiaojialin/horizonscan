@@ -141,7 +141,12 @@ def plan_editor(p, plan, ps: str):
         ]))
     feeds = []
     if "rss" in p.sources:
+        arxiv_note = ("The arXiv category feeds are left out because the arxiv source already searches arXiv "
+                      "over the whole window; add them here (e.g. https://rss.arxiv.org/rss/cs.AI) if you want "
+                      "them anyway." if "arxiv" in p.sources and not any("rss.arxiv.org" in f for f in plan.feeds)
+                      else None)
         feeds = [html.H3("Feeds (one URL per line)"),
+                 html.P(arxiv_note, className="hint") if arxiv_note else None,
                  dcc.Textarea(id={"type": "plan-feeds", "i": 0}, value="\n".join(plan.feeds),
                               style={"height": "110px"})]
     note = plan.metadata_filter.get("rationale", "")
