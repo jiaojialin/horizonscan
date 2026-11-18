@@ -10,6 +10,8 @@ _SESSION = Path(tempfile.mkdtemp(prefix="horizonscan-tests-"))
 os.environ["HORIZONSCAN_ENV"] = str(_SESSION / ".env")
 os.environ["HORIZONSCAN_DATA"] = str(_SESSION / "data")
 os.environ["HORIZONSCAN_PROFILES"] = str(_SESSION / "profiles")
+os.environ["HORIZONSCAN_SECRET_STORE"] = "file"  # tests never touch the real keychain
+os.environ["HORIZONSCAN_SECRETS_DIR"] = str(_SESSION / "secrets")
 for k in ["ANTHROPIC_API_KEY", "GEMINI_API_KEY", "YOUTUBE_API_KEY", "ARTIFICIAL_ANALYSIS_API_KEY", "GITHUB_TOKEN",
           "HF_TOKEN", "SEMANTIC_SCHOLAR_API_KEY", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD", "SMTP_FROM"]:
     os.environ.pop(k, None)
@@ -26,6 +28,9 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("HORIZONSCAN_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("HORIZONSCAN_PROFILES", str(tmp_path / "profiles"))
     monkeypatch.setattr(config, "ENV_PATH", tmp_path / ".env")
+    monkeypatch.setenv("HORIZONSCAN_SECRET_STORE", "file")
+    monkeypatch.setenv("HORIZONSCAN_SECRETS_DIR", str(tmp_path / "secrets"))
+    config.reset_secrets()
     config.reload_config()
     storage.set_storage(storage.Storage(tmp_path / "data" / "test.sqlite"))
     store_mod.set_store(store_mod.VectorStore(tmp_path / "data" / "chroma"))
@@ -35,6 +40,7 @@ def isolated(tmp_path, monkeypatch):
     store_mod.set_store(None)
     embeddings.set_embedder(None)
     llm.set_llm(None)
+    config.reset_secrets()
     config.reload_config()
 
 

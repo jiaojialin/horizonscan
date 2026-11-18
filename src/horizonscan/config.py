@@ -1,21 +1,21 @@
 """Configuration and secrets.
 
-config.yaml holds every threshold, budget and model name. API keys and the SMTP
-password live only in the local .env file (mode 600), loaded with python-dotenv.
-This module is the single place that touches .env, so a hosted version can swap
-it for a secret manager without changing the pipeline.
+config.yaml holds every threshold, budget and model name. API keys and email settings live in the
+OS keychain, or a private mode-600 file outside the project folder (secret_store.py), so they survive
+new versions and re-installs. This module is the single place that reads and writes them, so a hosted
+version can swap in a secret manager without changing the pipeline. Environment variables still win,
+for CI and tests.
 """
 from __future__ import annotations
 
 import os
 import re
-import stat
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import yaml
-from dotenv import dotenv_values, load_dotenv
+from dotenv import dotenv_values
 
 ROOT = Path(os.environ.get("HORIZONSCAN_ROOT", Path(__file__).resolve().parents[2]))
 CONFIG_PATH = Path(os.environ.get("HORIZONSCAN_CONFIG", ROOT / "config.yaml"))
@@ -92,10 +92,54 @@ def eval_dir() -> Path:
 # ---------------------------------------------------------------- secrets
 
 
+ALL_SETTING_NAMES = [k["name"] for k in KEYS] + SMTP_KEYS
+_loaded = False
+_store = None
+
+
+def secret_store():
+    from .secret_store import SecretStore
+
+    global _store
+    if _store is None:
+        _store = SecretStore()
+    return _store
+
+
+def reset_secrets() -> None:
+    """Forget the loaded store (tests, or after changing HORIZONSCAN_SECRET_STORE)."""
+    global _loaded, _store
+    _loaded, _store = False, None
+
+
+def _migrate_legacy_env() -> list[str]:
+    """Move keys from an old project-folder .env into the store, then blank them there."""
+    if not ENV_PATH.exists():
+        return []
+    values = {k: v for k, v in dotenv_values(ENV_PATH).items() if v and k in ALL_SETTING_NAMES}
+    if not values:
+        return []
+    where = secret_store().save(values)
+    fd = os.open(ENV_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(f"# HorizonScan moved these keys to: {where}\n# Manage them on the Setup page.\n")
+        fh.writelines(f"{n}=\n" for n in ALL_SETTING_NAMES)
+    return sorted(values)
+
+
 def load_env() -> None:
-    """Load .env into the process environment (existing variables win)."""
-    if ENV_PATH.exists():
-        load_dotenv(ENV_PATH, override=False)
+    """Load keys from the store into the process environment once (existing variables win)."""
+    global _loaded
+    if _loaded:
+        return
+    _loaded = True
+    _migrate_legacy_env()
+    store = secret_store()
+    for name in ALL_SETTING_NAMES:
+        if not os.environ.get(name):
+            value = store.get(name)
+            if value:
+                os.environ[name] = value
 
 
 def get_secret(name: str) -> str | None:
@@ -117,45 +161,33 @@ def key_status() -> list[dict[str, str]]:
     return out
 
 
+def store_label() -> str:
+    return secret_store().label
+
+
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 
 def save_secrets(values: dict[str, str]) -> list[str]:
-    """Write keys to .env only, with file mode 600. Empty values are ignored.
+    """Save keys to the keychain (or the private file). Empty values are ignored.
 
     Returns the names that were saved. Values are never logged.
     """
-    allowed = {k["name"] for k in KEYS} | set(SMTP_KEYS)
-    current: dict[str, str] = {}
-    if ENV_PATH.exists():
-        current = {k: v or "" for k, v in dotenv_values(ENV_PATH).items()}
-    saved = []
+    load_env()
+    clean: dict[str, str] = {}
     for name, value in values.items():
-        if name not in allowed or not _ENV_NAME.match(name):
+        if name not in ALL_SETTING_NAMES or not _ENV_NAME.match(name):
             continue
         value = (value or "").strip()
         if not value:
             continue
         if "\n" in value or "\r" in value:
             raise ValueError(f"{name}: a key cannot contain a line break")
-        current[name] = value
-        os.environ[name] = value
-        saved.append(name)
-    order = [k["name"] for k in KEYS] + SMTP_KEYS
-    lines = [f"{n}={_quote(current.get(n, ''))}" for n in order]
-    lines += [f"{n}={_quote(v)}" for n, v in current.items() if n not in order]
-    ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(ENV_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(lines) + "\n")
-    os.chmod(ENV_PATH, stat.S_IRUSR | stat.S_IWUSR)
-    return saved
-
-
-def _quote(value: str) -> str:
-    if value and any(c in value for c in " #'\"\\$"):
-        return "'" + value.replace("'", "\\'") + "'"
-    return value
+        clean[name] = value
+    if clean:
+        secret_store().save(clean)
+        os.environ.update(clean)
+    return list(clean)
 
 
 def missing_required_keys() -> list[str]:

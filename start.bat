@@ -9,10 +9,6 @@ if not exist .venv\Scripts\python.exe (
   .venv\Scripts\python -m pip install --upgrade pip
   .venv\Scripts\python -m pip install -e .[dev]
 )
-if not exist .env (
-  copy .env.example .env >nul
-  echo Created an empty .env file. Paste your keys on the Setup page.
-)
 if exist .git (
   if not exist .git\hooks\pre-commit .venv\Scripts\pre-commit install
 ) else (

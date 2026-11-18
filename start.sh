@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # HorizonScan start script (Linux; macOS start.command calls this).
 # First start: makes a virtual environment, installs everything, turns on the
-# secret-scan hook (git clones only), creates an empty .env, then opens the web app.
+# secret-scan hook (git clones only), then opens the web app. Keys are pasted on the Setup page.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -23,12 +23,6 @@ if [ ! -x .venv/bin/python ]; then
   "$PY" -m venv .venv
   .venv/bin/python -m pip install --upgrade pip
   .venv/bin/python -m pip install -e '.[dev]'
-fi
-
-if [ ! -f .env ]; then
-  cp .env.example .env
-  chmod 600 .env
-  echo "Created an empty .env file. Paste your keys on the Setup page."
 fi
 
 if [ -d .git ]; then

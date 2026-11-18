@@ -123,7 +123,7 @@ box("notify", 860, 700, 270, 110, "Notifier", ["one email per run outcome", "ove
 box("feedback", 1230, 700, 300, 110, "Feedback store", ["ratings and noise flags", "preference weights 0.5-1.5"])
 
 box("web", 60, 870, 760, 150, "Web app (Dash, 127.0.0.1)", ["Setup · Profiles · Digests · Review · Runs · Evaluation",
-                                                            "keys only in .env (mode 600), never shown in full",
+                                                            "keys in the OS keychain (or a private file), never shown in full",
                                                             "the user types no commands and no IDs"])
 box("assist", 900, 880, 420, 130, "Profile assistant", ["Claude Sonnet 5.5, one call per reply",
                                                         "drafts a profile, never saves",

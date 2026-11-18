@@ -64,8 +64,8 @@ The full design, its evolution across the course modules and every fixed paramet
 2. Download this repo (**Code → Download ZIP**, then unzip), or `git clone` it.
 3. Double-click **`start.command`** (macOS) or **`start.bat`** (Windows), or run `./start.sh` (Linux).
    The first start makes a virtual environment, installs everything (several GB, mostly PyTorch for Docling;
-   it takes several minutes), turns on the secret-scan hook in a git clone, creates an empty `.env`, and opens
-   the web app at <http://127.0.0.1:8050>.
+   it takes several minutes), turns on the secret-scan hook in a git clone, and opens the web app at
+   <http://127.0.0.1:8050>.
 4. On the **Setup** page, paste your keys and click **Save**:
 
    | Key | Used for | Needed |
@@ -84,10 +84,17 @@ The full design, its evolution across the course modules and every fixed paramet
 Every time after that, double-click the same start file and leave its window open: the scheduler runs inside
 the web app, and on start it runs any profile that came due while it was closed.
 
-**Keeping keys secret.** Keys are written only to `.env` on your machine (mode 600), which git ignores; the
-repo holds `.env.example` only. The Setup page shows each key as "set" with its last 4 characters. A gitleaks
-pre-commit hook blocks any commit that contains a key. Keys never appear in logs, traces, run reports,
-replay recordings, error messages or emails, and the web app listens on 127.0.0.1 only.
+**Keeping keys secret.** The Setup page stores keys in your OS keychain: macOS Keychain, Windows Credential
+Manager, or the Secret Service keyring (GNOME Keyring, KWallet) on a Linux desktop. Where no keychain is
+available (headless Linux, or a keychain locked over SSH), it uses a private file instead,
+`~/.config/horizonscan/secrets.env` (mode 600; `%APPDATA%\horizonscan` on Windows). The Setup page says which
+one is in use. Both live outside the project folder, so keys survive a `git pull`, a new download, a
+re-install or deleting the folder, and never travel with a zipped copy of the project. Keys from an older
+project-folder `.env` are moved there automatically and blanked in the old file. The page shows each key as
+"set" with its last 4 characters only. git ignores `.env`, and a gitleaks pre-commit hook blocks any commit
+that contains a key. Keys never appear in logs, traces, run reports, replay recordings, error messages or
+emails, and the web app listens on 127.0.0.1 only. Environment variables take precedence over the store, for
+CI. For extra safety, give HorizonScan its own spend-limited API keys.
 
 ## Usage
 
@@ -95,7 +102,7 @@ You type no commands and no IDs. Everything is a page, a list or a button.
 
 | Page | What you do there |
 |---|---|
-| **Setup** | Paste API keys and email settings; see which sources will run and the storage status; send a test email. |
+| **Setup** | Paste API keys and email settings (stored in your OS keychain); see which sources will run and the storage status; send a test email. |
 | **Profiles** | See every profile with its cadence, plan status, last and next run. Make a profile by chat with the profile assistant ("Track cloud-hosted personal agents like Perplexity Computer. Weekly.") or the form. Click **Make plan**, review the terms per source and the feed list, **Approve**. Turn the schedule on or off, or **Run now**. |
 | **Digests** | Pick a profile and a digest. Click a citation number to see the cited chunk and a link to the original. Rate bullets and items as relevant, not relevant or noise. |
 | **Review** | Decide held cases: approve, edit (the edit must pass the output check again) or reject a held digest; keep or remove a one-source "new best" claim; approve or drop a held-back chunk. |

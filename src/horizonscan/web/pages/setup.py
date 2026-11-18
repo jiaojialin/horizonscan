@@ -4,7 +4,7 @@ from __future__ import annotations
 from dash import ALL, Input, Output, State, dcc, html
 
 from ...config import (ALL_SOURCES, KEYS, SMTP_KEYS, SOURCE_KEYS, key_status, missing_required_keys, save_secrets,
-                       source_available)
+                       source_available, store_label)
 from ...schemas import Chunk, Item, Run
 from ...storage import get_storage
 
@@ -55,8 +55,9 @@ def layout(_search: str = ""):
     smtp = {k["name"]: k["status"] for k in key_status() if k["name"] in SMTP_KEYS}
     return html.Div([
         html.H1("Setup"),
-        html.P("Keys are written only to the .env file on this computer (readable only by you) and are shown here "
-               "by their last 4 characters.", className="lede"),
+        html.P("Keys are stored outside the HorizonScan folder, so they survive new versions and re-installs, "
+               "and are shown here only by their last 4 characters.", className="lede"),
+        html.P(["Stored in: ", html.B(store_label())], className="muted"),
         html.Div(className="notice", children=f"Runs are blocked until these keys are set: {', '.join(missing)}.")
         if missing else None,
         html.Div(className="card", children=[
