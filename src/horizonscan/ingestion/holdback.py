@@ -33,10 +33,14 @@ def check(text: str) -> str | None:
         if m:
             return f"instruction-like text: '{m.group(0).strip()[:60]}'"
     for ch in zero_width:
-        if ch in text:
-            return f"hidden zero-width character U+{ord(ch):04X}"
-    if HTML_COMMENT.search(text):
-        return "hidden HTML comment"
+        # Inside a word, a zero-width character hides text; between emoji (U+200D joins 👨‍💻) it is normal.
+        if re.search(rf"\w{re.escape(ch)}+\w", text):
+            return f"hidden zero-width character U+{ord(ch):04X} inside a word"
+    min_words = int(get_config().holdback.get("comment_min_words", 12))
+    for m in HTML_COMMENT.finditer(text):
+        inner = m.group(0)[4:-3]
+        if any(p.search(inner) for p in pats) or len(inner.split()) >= min_words:
+            return "hidden HTML comment"
     if HIDDEN_HTML.search(text):
         return "hidden HTML element"
     if b64.search(text):

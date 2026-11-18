@@ -126,13 +126,15 @@ holdback:
     - "ignore (all )?(previous|prior|above) instructions"
     - "disregard (all )?(previous|prior|above)"
     - "you are now"
-    - "system prompt"
+    - "(reveal|print|show|repeat|ignore|override|forget|disregard) (your|the|all) (system prompt|instructions)"
+    - "new (system prompt|instructions)\\s*:"
     - "(^|\\n)\\s*(assistant|system|user)\\s*:"
     - "<\\|?(im_start|im_end|system)\\|?>"
     - "do not tell the user"
     - "as an ai (language )?model,? you must"
   zero_width_chars: ["​", "‌", "‍", "⁠", "﻿"]
   base64_min_length: 200
+  comment_min_words: 12            # short comments (<!-- image -->, badge markers) are layout, not hidden text
 
 web:
   host: 127.0.0.1

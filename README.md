@@ -165,6 +165,11 @@ are often missed. Preference weights are simple per-feed and per-theme weights, 
   gate by searching for something else.
 - **Polite fetch** honours a site's robots.txt `Crawl-delay` when it is longer than 2 seconds (arXiv asks for
   15), so full-text parsing is capped per run (`parsing.max_html_papers_per_run`).
+- **Hold-back check tuned on live data.** On a real 30-day harvest (928 chunks), the planned patterns held back
+  48 chunks, nearly all false positives: LLM papers that discuss "system prompts", Docling's `<!-- image -->`
+  placeholders, and the zero-width joiner inside emoji. The check now matches imperative forms ("reveal your
+  system prompt"), flags only comments that read like instructions or run to 12+ words, and flags zero-width
+  characters only inside words. The same harvest now holds back 2 chunks; the planted-instruction test still passes.
 - **Anthropic posts.** The sitemap's `lastmod` is an edit date, so a first run starts from the newest posts on
   the news, research and engineering index pages; later runs diff the sitemap as planned.
 
