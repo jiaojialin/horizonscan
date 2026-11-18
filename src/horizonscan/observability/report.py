@@ -9,8 +9,11 @@ from collections import defaultdict
 from pathlib import Path
 
 from jinja2 import Environment, select_autoescape
+from markupsafe import Markup
 
 from ..schemas import Alert, Branch, Digest, Run, TraceRecord
+from .tot import REPORT_CSS as TOT_CSS
+from .tot import tot_html, tot_tree
 from ..storage import Storage
 
 TEMPLATE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -24,7 +27,7 @@ table{border-collapse:collapse;width:100%;font-size:.9rem}td,th{border-bottom:1p
 .muted{color:var(--muted)}.bad{color:var(--bad)}.ok{color:var(--ok)}code{font-size:.85em}
 .tiles{display:flex;flex-wrap:wrap;gap:12px}.tile{border:1px solid var(--line);border-radius:8px;padding:8px 12px;min-width:120px}
 .tile b{display:block;font-size:1.3rem}
-</style></head><body>
+{{ tot_css }}</style></head><body>
 <h1>Run report · {{ profile_name }}</h1>
 <p class="muted">Run {{ run.run_id }} · mode {{ run.mode }} · status <b>{{ run.status }}</b> · started {{ run.started_at.strftime('%Y-%m-%d %H:%M') }} UTC
 {% if run.window_start %} · window {{ run.window_start.strftime('%Y-%m-%d') }} to {{ run.window_end.strftime('%Y-%m-%d') }}{% endif %}</p>
@@ -44,7 +47,9 @@ table{border-collapse:collapse;width:100%;font-size:.9rem}td,th{border-bottom:1p
 <table><tr><th>Role</th><th>Calls</th><th>Tokens in</th><th>Tokens out</th><th>Latency (s)</th></tr>
 {% for role, r in roles.items() %}<tr><td>{{ role }}</td><td>{{ r.calls }}</td><td>{{ r.tin }}</td><td>{{ r.tout }}</td><td>{{ "%.1f"|format(r.ms/1000) }}</td></tr>{% endfor %}
 </table>
-<h2>Tree-of-Thought branches</h2>
+<h2>Tree-of-Thought search</h2>
+{{ tot_tree }}
+<h3>Every branch</h3>
 <table><tr><th>Depth</th><th>Node</th><th>Factuality</th><th>Completeness</th><th>Flow</th><th>Total</th><th>Status</th><th>Reason</th></tr>
 {% for n in nodes %}<tr><td>{{ n.depth }}</td><td><code>{{ n.node_id }}</code></td>
 <td>{{ n.scores.get('factuality','') }}</td><td>{{ n.scores.get('completeness','') }}</td><td>{{ n.scores.get('logical_flow','') }}</td>
@@ -90,6 +95,7 @@ def write_report(run: Run, storage: Storage, profile_name: str, path: str | Path
         run=run, profile_name=profile_name, roles=dict(roles), synthesis_calls=synthesis, nodes=nodes,
         digest=digests[0] if digests else None, alerts=storage.find(Alert, run_id=run.run_id),
         weight_changes=weight_changes or [], traces=[t for t in traces if not t.model], runtime=runtime,
+        tot_tree=Markup(tot_html(tot_tree(run.run_id, storage))), tot_css=Markup(TOT_CSS),
     )
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
