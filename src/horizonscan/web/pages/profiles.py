@@ -129,7 +129,7 @@ def plan_editor(p, plan, ps: str):
     rows = []
     for q in plan.queries:
         allowed = ALLOWED_QUALIFIERS.get(q.source, [])
-        rows.append(html.Tr([
+        rows.append(html.Tr(id=f"plan-row-{q.source}", children=[
             html.Td(html.B(q.source)),
             html.Td(dcc.Textarea(id={"type": "plan-terms", "source": q.source}, value=", ".join(q.terms),
                                  className="plan-terms")),
@@ -216,6 +216,64 @@ DRY_STATUS = {"waiting": ("waiting", "muted"), "running": ("searching…", "warn
               "empty": ("found nothing", "warn"), "failed": ("failed", "bad"), "skipped": ("skipped", "warn")}
 
 
+def _links(items: list[dict], with_sim: bool = False):
+    return html.Ol(className="dry-list", children=[
+        html.Li([html.A(x["title"] or x["url"], href=x["url"], target="_blank"),
+                 html.Span(f" ({x['similarity']})", className="muted") if with_sim and "similarity" in x else None])
+        for x in items])
+
+
+def _request_line(r: dict) -> str:
+    if r.get("kind") == "page":
+        return f"page {r['url']}"
+    params = "&".join(f"{k}={v}" for k, v in (r.get("params") or {}).items())
+    line = f"{r['url']}" + (f"?{params}" if params else "")
+    return line if len(line) <= 300 else line[:297] + "…"
+
+
+def _sent_cell(c):
+    """The plan's terms for this source, a link to edit them, and every request the source sent."""
+    if c.status in ("waiting", "running") and not c.terms:
+        return ""
+    parts = []
+    if c.terms:
+        parts.append(html.Div(", ".join(c.terms)))
+    if c.qualifiers:
+        parts.append(html.Div("; ".join(f"{k}={v}" for k, v in c.qualifiers.items()), className="hint"))
+    parts.append(html.A("Edit terms", href=f"#plan-row-{c.source}", className="hint"))
+    if c.requests:
+        shown = c.requests[:25]
+        more = len(c.requests) - len(shown)
+        parts.append(html.Details([
+            html.Summary(f"What was sent ({len(c.requests)} request{'s' if len(c.requests) != 1 else ''})"),
+            html.Ul(className="dry-requests", children=[html.Li(html.Code(_request_line(r))) for r in shown]
+                    + ([html.Li(f"and {more} more", className="muted")] if more > 0 else []))]))
+    return parts
+
+
+def _items_cell(c):
+    if c.status in ("waiting", "running", "skipped", "failed"):
+        return ""
+    if not c.items or not c.item_list:
+        return str(c.items)
+    return html.Details([html.Summary(str(c.items)), _links(c.item_list)])
+
+
+def _topic_cell(c, gate: float):
+    if c.on_topic is None:
+        return "—"
+    summary = f"{c.on_topic} of {c.items}"
+    if not (c.on_topic_items or c.off_topic_items):
+        return summary
+    return html.Details([
+        html.Summary(summary),
+        html.Div("On topic", className="hint") if c.on_topic_items else None,
+        _links(c.on_topic_items, True) if c.on_topic_items else None,
+        html.Div(f"Below {gate:.2f} (likely off topic)", className="hint") if c.off_topic_items else None,
+        _links(c.off_topic_items, True) if c.off_topic_items else None,
+    ])
+
+
 def dry_view(d):
     """A dry run's report: per source what the plan found, what a real run would need, what it would do next."""
     if d is None:
@@ -225,21 +283,20 @@ def dry_view(d):
     rows = []
     for c in d.sources:
         label, cls = DRY_STATUS.get(c.status, (c.status, ""))
-        found = "" if c.status in ("waiting", "running", "skipped") else str(c.items)
-        topic = "—" if c.on_topic is None else f"{c.on_topic} of {c.items}"
-        detail = c.error or ("; ".join(x["title"][:90] + (f" ({x['similarity']})" if "similarity" in x else "")
-                                       for x in c.samples))
-        if c.expanded:
-            detail = "few results, so the expansion terms were used too. " + detail
-        if c.status == "empty":
-            detail = "No items in the window. Try broader or different terms for this source."
         when = ""
         if c.reused and c.checked_at:
             when = "earlier, " + _fmt(datetime.fromisoformat(c.checked_at).astimezone())
         elif c.checked_at:
             when = f"now, {c.seconds}s"
-        rows.append(html.Tr([html.Td(html.B(c.source)), html.Td(label, className=cls), html.Td(found),
-                             html.Td(topic), html.Td(detail, className="muted dry-detail"),
+        result = [html.Span(label, className=cls)]
+        if c.status == "empty":
+            result.append(html.Div("No items in the window: try broader or different terms.", className="hint"))
+        elif c.error:
+            result.append(html.Div(c.error, className="hint"))
+        if c.expanded:
+            result.append(html.Div("Few results, so the expansion terms were used too.", className="hint"))
+        rows.append(html.Tr([html.Td(html.B(c.source)), html.Td(result), html.Td(_sent_cell(c)),
+                             html.Td(_items_cell(c)), html.Td(_topic_cell(c, d.gate)),
                              html.Td(when, className="muted" if c.reused else "")]))
     window = (f"{d.window_start:%Y-%m-%d} to {d.window_end:%Y-%m-%d}"
               + (" (the first run's window)" if d.first_run else " (since the last run)"))
@@ -266,8 +323,8 @@ def dry_view(d):
                "and what counts as new next time are untouched. No Claude calls, no digest, no email. Only these "
                "results are kept, so the next dry run can skip sources that were fine.", className="muted"),
         html.Table(className="t", children=[
-            html.Thead(html.Tr([html.Th(x) for x in ["Source", "Result", "Items", f"On topic{gate}",
-                                                     "Top results, or the error", "Searched"]])),
+            html.Thead(html.Tr([html.Th(x) for x in ["Source", "Result", "Searched with", "Items",
+                                                     f"On topic{gate}", "Searched"]])),
             html.Tbody(rows)]),
         html.P(f"Reused from an earlier dry run (same terms, within {reuse_hours:g} hours): "
                f"{', '.join(d.reused)}. Click Dry run all to search them again.", className="muted")
@@ -279,8 +336,8 @@ def dry_view(d):
     ]) if d.status != "running" else html.Div(className="dry", children=[
         html.H3("Dry run", style={"marginTop": 0}), *warnings, head,
         html.Table(className="t", children=[html.Thead(html.Tr([html.Th(x) for x in
-                                                                ["Source", "Result", "Items", "On topic",
-                                                                 "Top results, or the error", "Searched"]])),
+                                                                ["Source", "Result", "Searched with", "Items",
+                                                                 "On topic", "Searched"]])),
                                             html.Tbody(rows)])])
 
 

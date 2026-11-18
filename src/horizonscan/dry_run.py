@@ -32,6 +32,7 @@ import numpy as np
 
 from .config import get_config, get_secret, missing_required_keys, smtp_configured, source_available
 from .schemas import Item, Profile, Run, SearchPlan
+from .ingestion.http import REQUEST_LOG
 from .storage import Storage, get_storage, use_storage
 
 DONE_STATUSES = ("delivered", "held_for_review", "fallback", "no_new_findings")
@@ -50,6 +51,17 @@ class SourceCheck:
     checked_at: str = ""  # ISO time this source was searched
     reused: bool = False  # taken from an earlier dry run, not searched this time
     sig: str = ""  # the plan's query for this source when it was searched
+    terms: list[str] = field(default_factory=list)  # the plan's terms and qualifiers used
+    qualifiers: dict = field(default_factory=dict)
+    requests: list[dict] = field(default_factory=list)  # what was sent: url, params (secrets masked), kind
+    on_topic_items: list[dict] = field(default_factory=list)  # title, url, similarity
+    off_topic_items: list[dict] = field(default_factory=list)
+    item_list: list[dict] = field(default_factory=list)  # title, url: everything found (capped)
+
+
+SAVED_FIELDS = ("status", "items", "expanded", "on_topic", "samples", "error", "seconds", "checked_at", "sig",
+                "terms", "qualifiers", "requests", "on_topic_items", "off_topic_items", "item_list")
+MAX_LISTED = 40  # items listed per source and per on/off-topic group
 
 
 REUSABLE = ("ok", "empty")
@@ -70,7 +82,7 @@ def _key(profile_id: str) -> str:
 
 def save_results(profile_id: str, out: "DryRun", storage: Storage | None = None) -> None:
     """Keep each source's result, so the next dry run only searches what needs it."""
-    fields = ("status", "items", "expanded", "on_topic", "samples", "error", "seconds", "checked_at", "sig")
+    fields = SAVED_FIELDS
     (storage or get_storage()).kv_set(_key(profile_id), {
         "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "window_start": out.window_start.isoformat(), "window_end": out.window_end.isoformat(),
@@ -97,9 +109,7 @@ def plan_checks(profile: Profile, plan: SearchPlan, rerun_all: bool = False,
         if prev and prev.get("status") in REUSABLE and prev.get("sig") == sig and prev.get("checked_at"):
             fresh = now - datetime.fromisoformat(prev["checked_at"]) <= max_age
         if fresh:
-            checks.append(SourceCheck(source, **{k: prev[k] for k in ("status", "items", "expanded", "on_topic",
-                                                                     "samples", "error", "seconds",
-                                                                     "checked_at", "sig")}, reused=True))
+            checks.append(SourceCheck(source, **{k: prev[k] for k in SAVED_FIELDS if k in prev}, reused=True))
         else:
             checks.append(SourceCheck(source, sig=sig))
     return checks
@@ -239,10 +249,18 @@ def _harvest(profile: Profile, plan: SearchPlan, out: DryRun, clients: dict | No
                         continue
                     check.status = "running"
                     check.sig = check.sig or query_signature(plan, source)
+                    q = plan.query_for(source)
+                    check.terms, check.qualifiers = (list(q.terms), dict(q.qualifiers)) if q else ([], {})
                     t0 = time.monotonic()
                     one = Profile.model_validate({**profile.model_dump(exclude={"fingerprint"}), "sources": [source]})
                     res = IngestResult()
-                    got = worker.harvest(one, plan, run, start, end, res)
+                    sent: list[dict] = []
+                    token = REQUEST_LOG.set(sent)
+                    try:
+                        got = worker.harvest(one, plan, run, start, end, res)
+                    finally:
+                        REQUEST_LOG.reset(token)
+                    check.requests = sent
                     check.seconds = round(time.monotonic() - t0, 1)
                     check.checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
                     if source in res.skipped_sources:
@@ -254,6 +272,7 @@ def _harvest(profile: Profile, plan: SearchPlan, out: DryRun, clients: dict | No
                         check.expanded = source in res.expanded
                         check.status = "ok" if got else "empty"
                         check.samples = [{"title": i.title, "url": i.url} for i in got[:3]]
+                        check.item_list = [{"title": i.title, "url": i.url} for i in got[:MAX_LISTED]]
                     items.extend(got)
                 try:
                     if not items:
@@ -266,7 +285,14 @@ def _harvest(profile: Profile, plan: SearchPlan, out: DryRun, clients: dict | No
                             mine = [i for i in items if i.source == check.source]
                             if mine:
                                 check.on_topic = sum(1 for i in mine if sims.get(i.item_id, 0) >= out.gate)
-                                ranked = sorted(mine, key=lambda i: -sims.get(i.item_id, 0))[:3]
+                                ranked = sorted(mine, key=lambda i: -sims.get(i.item_id, 0))
+                                listed = lambda i: {"title": i.title, "url": i.url,  # noqa: E731
+                                                    "similarity": round(sims.get(i.item_id, 0), 2)}
+                                check.on_topic_items = [listed(i) for i in ranked
+                                                        if sims.get(i.item_id, 0) >= out.gate][:MAX_LISTED]
+                                check.off_topic_items = [listed(i) for i in ranked
+                                                         if sims.get(i.item_id, 0) < out.gate][:MAX_LISTED]
+                                ranked = ranked[:3]
                                 check.samples = [{"title": i.title, "url": i.url,
                                                   "similarity": round(sims.get(i.item_id, 0), 2)} for i in ranked]
                     else:
@@ -309,7 +335,8 @@ def latest(profile_id: str) -> DryRun | None:
     saved = saved_results(profile_id)
     if not saved.get("sources"):
         return None
-    checks = [SourceCheck(src, **v, reused=True) for src, v in saved["sources"].items()]
+    checks = [SourceCheck(src, **{k: v[k] for k in SAVED_FIELDS if k in v}, reused=True)
+              for src, v in saved["sources"].items()]
     out = DryRun(profile_id, datetime.fromisoformat(saved["window_start"]),
                  datetime.fromisoformat(saved["window_end"]), saved.get("first_run", True), checks,
                  status="done", gate=saved.get("gate", 0.0))

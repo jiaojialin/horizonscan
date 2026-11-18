@@ -73,6 +73,10 @@ def test_dry_run_page_view(keys):
     text = str(dry_view(report))
     assert "1 source(s) need a look: github" in text and "Nothing real changes" in text
     assert "What a real run would do next" in text
+    import re
+
+    headers = re.findall(r"Th\('([^']*)'\)", text)
+    assert headers[:4] == ["Source", "Result", "Searched with", "Items"] and headers[-1] == "Searched"
 
 
 def test_dry_run_setup_failure_never_stays_running(keys, monkeypatch):
@@ -175,3 +179,52 @@ def test_saved_results_expire_and_survive_a_restart(keys, cfg):
     dr._runs.clear()  # as after a web app restart: the saved result is still shown
     shown = dr.latest(p.id)
     assert shown.status == "done" and shown.sources[0].status == "ok" and shown.sources[0].reused
+
+
+def test_dry_run_records_what_each_source_sent_with_secrets_masked(keys, monkeypatch):
+    from horizonscan.ingestion import http
+    from horizonscan.web.pages.profiles import dry_view
+
+    class Resp:
+        status_code = 200
+        headers = {}
+        content = b"<feed/>"
+
+    monkeypatch.setattr(http, "client", lambda: type("C", (), {"get": lambda self, *a, **k: Resp()})())
+
+    class Api:
+        name = "youtube"
+
+        def harvest(self, ctx):
+            http.get("https://www.googleapis.com/youtube/v3/search",
+                     params={"q": "cloud agent demo", "key": "AIzaSECRETSECRET", "maxResults": 25})  # gitleaks:allow (fake)
+            return []
+
+    p = make_profile(sources=["arxiv", "youtube"])
+    monkeypatch.setenv("YOUTUBE_API_KEY", "AIzaSECRETSECRET")  # gitleaks:allow (fake)
+    plan = make_plan(p, use_llm=False)
+    report = dr.dry_run(p, plan, clients={"arxiv": clients()["arxiv"], "youtube": Api()},
+                        embedder=Embedder(mode="fake", backend=hashing_embed))
+    yt = {c.source: c for c in report.sources}["youtube"]
+    assert yt.requests == [{"url": "https://www.googleapis.com/youtube/v3/search",
+                            "params": {"q": "cloud agent demo", "key": "•••", "maxResults": "25"}, "kind": "api"}]
+    assert yt.terms == plan.query_for("youtube").terms
+    page = str(dry_view(report))
+    assert "AIzaSECRET" not in page and "What was sent (1 request)" in page
+    assert "#plan-row-youtube" in page and "Edit terms" in page
+    assert "AIzaSECRET" not in str(dr.saved_results(p.id))
+
+
+def test_on_topic_column_lists_the_items(keys):
+    from horizonscan.web.pages.profiles import dry_view
+
+    p = make_profile(sources=["arxiv"])
+    report = dr.dry_run(p, make_plan(p, use_llm=False), clients=clients(),
+                        embedder=Embedder(mode="fake", backend=hashing_embed))
+    arxiv = report.sources[0]
+    assert len(arxiv.on_topic_items) == arxiv.on_topic
+    assert len(arxiv.on_topic_items) + len(arxiv.off_topic_items) == min(arxiv.items, 2 * dr.MAX_LISTED)
+    assert len(arxiv.item_list) == arxiv.items
+    page = str(dry_view(report))
+    first = (arxiv.on_topic_items or arxiv.off_topic_items)[0]["title"]
+    assert first in page and "Details" in page
