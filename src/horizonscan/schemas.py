@@ -166,6 +166,8 @@ class Run(Record):
     failed_sources: list[str] = Field(default_factory=list)
     item_counts: dict[str, int] = Field(default_factory=dict)
     error: str | None = None
+    resumed_from: str | None = None  # the failed run this one resumes (its saved harvest is reused)
+    reused_sources: list[str] = Field(default_factory=list)  # sources read from that saved harvest
 
 
 SourceType = Literal[

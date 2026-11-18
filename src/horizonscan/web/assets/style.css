@@ -214,3 +214,4 @@ html body .dash-checklist label, html body .dash-radioitems label, html body lab
 .tot-label { font-size: .85rem; margin-top: 3px; }
 .tot-score { font-size: .75rem; color: var(--muted); margin-top: 2px; font-family: ui-monospace, Menlo, monospace; }
 .tot-reason { font-size: .75rem; color: var(--bad); margin-top: 2px; }
+.warn-card { border-left: 3px solid var(--warn); }

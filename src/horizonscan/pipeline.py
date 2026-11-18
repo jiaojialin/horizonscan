@@ -5,6 +5,10 @@ check -> learn -> harvest+index -> cluster -> retrieve -> synthesize -> check ou
 enforces the budgets; the beam search loop is plain Python inside the synthesize
 stage. Each stage writes the run's current stage to SQLite for the live Runs page.
 
+Each run saves every source's harvest as it arrives (checkpoint.py). Resuming a failed run starts a new
+run over the same window that reads the sources saved with the same search from that checkpoint and only
+searches the rest again; items the failed run already stored are reused without re-embedding.
+
 Modes (evaluation configurations):
   full         C. Full HorizonScan: filtered MMR + gate, ToT beam search with the Critic, checks and triggers
   rag_single   B. RAG, single pass: same retrieval, one LLM call over the same chunks, no checks
@@ -20,6 +24,7 @@ from typing import Any
 
 from langchain_core.runnables import RunnableLambda
 
+from . import checkpoint as checkpoints
 from .analysis.clustering import cluster
 from .config import get_config, redact
 from .embeddings import Embedder, EmbeddingQuotaError, get_embedder
@@ -71,6 +76,8 @@ class RunState:
     status: str = "running"
     fallback: list[dict] | None = None
     digest: Any = None
+    checkpoint: checkpoints.Checkpoint | None = None
+    own_runs: set[str] = field(default_factory=set)  # this run and the failed runs it resumes
 
 
 class Pipeline:
@@ -107,8 +114,8 @@ class Pipeline:
         done = [r for r in self.storage.find(Run, profile_id=profile.id)
                 if r.status in ("delivered", "held_for_review", "fallback", "no_new_findings") and r.mode == "full"]
         if done:
-            last = max(done, key=lambda r: r.started_at)
-            return last.started_at, now
+            # A resumed run keeps the failed run's window, so the next window starts where the latest window ended.
+            return max(r.window_end or r.started_at for r in done), now
         days = profile.window_days or int(get_config().run["first_run_window_days"])
         return now - timedelta(days=days), now
 
@@ -132,10 +139,17 @@ class Pipeline:
         if not self.do_ingest:
             st.item_ids = list(self.snapshot_item_ids or [])
             return st
-        res = self.worker.ingest(st.profile, st.plan, st.run, st.run.window_start, st.run.window_end)
+        res = self.worker.ingest(st.profile, st.plan, st.run, st.run.window_start, st.run.window_end,
+                                 checkpoint=st.checkpoint, own_runs=st.own_runs)
         st.ingest = res
         st.item_ids = res.new_item_ids
         st.run.item_counts = res.item_counts
+        st.run.reused_sources = sorted(res.reused_sources)
+        if st.run.resumed_from:
+            searched = [s for s in res.item_counts if s not in res.reused_sources]
+            st.notes.append(f"Resumed failed run {st.run.resumed_from}: {len(res.reused_sources)} source result(s) "
+                            f"reused from its saved harvest" + (f", searched again: {', '.join(searched)}."
+                                                                if searched else "."))
         st.run.failed_sources = sorted(set(res.failed_sources) | set(res.skipped_sources))
         if res.skipped_sources:
             st.notes.append(f"Skipped (key missing): {', '.join(res.skipped_sources)}.")
@@ -245,21 +259,42 @@ class Pipeline:
                 | RunnableLambda(self.s_cluster) | RunnableLambda(self.s_retrieve) | RunnableLambda(self.s_synthesize)
                 | RunnableLambda(self.s_check_output) | RunnableLambda(self.s_route))
 
-    def run(self, profile: Profile | str, mode: str = "full", run_id: str | None = None) -> Run:
+    def run(self, profile: Profile | str, mode: str = "full", run_id: str | None = None,
+            resume_from: str | None = None) -> Run:
+        """Run a profile. With resume_from (a failed run of the same profile), reuse that run's saved harvest."""
         from .storage import use_storage
 
         with use_storage(self.storage):
-            return self._run(profile, mode, run_id)
+            return self._run(profile, mode, run_id, resume_from)
 
-    def _run(self, profile: Profile | str, mode: str, run_id: str | None) -> Run:
+    def _run(self, profile: Profile | str, mode: str, run_id: str | None, resume_from: str | None = None) -> Run:
         profile = load_profile(profile) if isinstance(profile, str) else profile
         now = datetime.now(timezone.utc)
+        old = self.storage.get(Run, resume_from) if resume_from else None
+        if resume_from:
+            if old is None or old.profile_id != profile.id:
+                raise ValueError(f"run {resume_from} is not a run of {profile.id}, so it cannot be resumed")
+            later = checkpoints.resumed_by(resume_from, self.storage)
+            # The queued run runner.resume_run made for this worker is allowed; any other resume is not.
+            if later is not None and later.run_id != run_id:
+                raise ValueError(f"run {resume_from} was already resumed by run {later.run_id}")
+            if old.status != "failed":
+                raise ValueError(f"run {resume_from} {old.status.replace('_', ' ')}; only a failed run can be resumed")
+            if checkpoints.superseded(old, self.storage):
+                raise ValueError(f"a newer run of {profile.id} has finished since run {resume_from} failed")
         run = self.storage.get(Run, run_id) if run_id else None
         run = run or Run(profile_id=profile.id, mode=mode, **({"run_id": run_id} if run_id else {}))
-        run.status, run.started_at, run.mode = "running", now, mode
-        run.window_start, run.window_end = self.window_for(profile, now)
+        run.status, run.started_at, run.mode = "running", now, (old.mode if old else mode)
+        if old:
+            run.resumed_from = old.run_id
+            run.window_start, run.window_end = old.window_start, old.window_end
+        else:
+            run.window_start, run.window_end = self.window_for(profile, now)
         self.storage.put(run)
         st = RunState(profile=profile, run=run)
+        st.checkpoint = (checkpoints.start_from(old.run_id, run.run_id, self.storage) if old
+                         else checkpoints.Checkpoint(run.run_id, self.storage))
+        st.own_runs = set(checkpoints.lineage(run, self.storage))
         try:
             st = self.chain().invoke(st)
         except StopRun as stop:
@@ -312,6 +347,12 @@ class Pipeline:
             alert(run.run_id, "run_failed", f"digest render failed: {exc}", self.storage)
         run.stage = "done"
         self.storage.put(run)
+        if run.status != "failed":
+            if st.checkpoint and st.checkpoint.released:  # approved chunks this run used are now done
+                key = f"released:{st.profile.id}"
+                left = [i for i in (self.storage.kv_get(key, []) or []) if i not in set(st.checkpoint.released)]
+                self.storage.kv_set(key, left)
+            checkpoints.discard(run, self.storage)  # only a failed run can be resumed
         try:
             from .digest.render import digest_dir
 
@@ -337,5 +378,6 @@ def baselines_unchecked(draft: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def run_profile(profile_id: str, mode: str = "full", run_id: str | None = None, **kw) -> Run:
-    return Pipeline(**kw).run(profile_id, mode=mode, run_id=run_id)
+def run_profile(profile_id: str, mode: str = "full", run_id: str | None = None,
+                resume_from: str | None = None, **kw) -> Run:
+    return Pipeline(**kw).run(profile_id, mode=mode, run_id=run_id, resume_from=resume_from)

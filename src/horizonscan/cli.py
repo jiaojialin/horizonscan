@@ -26,6 +26,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--profile", required=True)
     r.add_argument("--run-id")
     r.add_argument("--mode", default="full", choices=["full", "rag_single", "prompt_only"])
+    r.add_argument("--resume-from", metavar="RUN_ID",
+                   help="resume this failed run: reuse the sources it already searched, search only the rest")
 
     p = sub.add_parser("plan", help="make a search plan for a profile")
     p.add_argument("--profile", required=True)
@@ -58,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
         from .runner import profile_lock
 
         with profile_lock(args.profile):
-            run = run_profile(args.profile, mode=args.mode, run_id=args.run_id)
+            run = run_profile(args.profile, mode=args.mode, run_id=args.run_id, resume_from=args.resume_from)
         print(f"{run.run_id}: {run.status} ({run.llm_calls} LLM calls)")
         return 0 if run.status != "failed" else 1
 

@@ -5,8 +5,9 @@ from collections import defaultdict
 from datetime import datetime, timezone
 
 import plotly.graph_objects as go
-from dash import Input, Output, dcc, html
+from dash import ALL, Input, Output, ctx, dcc, html, no_update
 
+from ... import checkpoint as checkpoints
 from ...config import get_config
 from ...schemas import Alert, ReviewCase, Run, TraceRecord
 from ...storage import get_storage
@@ -203,13 +204,42 @@ def tot_view(run: Run, storage=None):
     ])
 
 
+RESUME_HELP = ("Start a new run over the same dates that reuses what this run already found: sources it searched "
+               "with the same terms are not searched again, and items it stored are not embedded again. Only the "
+               "sources that failed, were skipped, never ran or whose search you changed are searched. Fix the "
+               "problem first (for example a key or a quota on the Setup page).")
+
+
+def resume_control(r: Run, storage=None, at: str = "table"):
+    """A Resume button for a failed run, or a note naming the run that resumed it."""
+    if r.status != "failed":
+        return None
+    later = checkpoints.resumed_by(r.run_id, storage)
+    if later is not None:
+        return html.Span(f"resumed by {later.run_id}", className="muted")
+    if checkpoints.superseded(r, storage):
+        return None  # a newer run finished, so these dates are covered
+    # "at" keeps the ids distinct: the last run's card and the table can both show the same failed run.
+    return html.Button("Resume", id={"type": "resume-run", "run": r.run_id, "at": at}, className="btn small",
+                       title=RESUME_HELP)
+
+
+def resume_note(r: Run):
+    if not r.resumed_from:
+        return None
+    reused = f" · {len(r.reused_sources)} source result(s) reused" if r.reused_sources else ""
+    return html.Span(f"resumes {r.resumed_from}{reused}", className="muted",
+                     title=", ".join(r.reused_sources) or None)
+
+
 def _run_card(r: Run, title: str | None = None):
     st = get_storage()
     head = [html.B(r.profile_id), html.Span(r.run_id, className="muted"),
             html.Span(r.status.replace("_", " "), className=f"status-{r.status}"),
-            html.Span(f"{r.llm_calls} LLM calls · {r.tokens:,} tokens", className="muted")]
+            html.Span(f"{r.llm_calls} LLM calls · {r.tokens:,} tokens", className="muted"), resume_note(r)]
     if r.status not in ("queued", "running"):
         head.append(html.A("report", href=f"/report/{r.run_id}", target="_blank"))
+    head.append(resume_control(r, st, at="card"))
     return html.Div(className="card", children=[
         html.Div(title, className="muted", style={"marginBottom": "4px"}) if title else None,
         html.Div(className="row", children=head),
@@ -246,8 +276,10 @@ def history_view():
             html.Td(f"{r.started_at:%Y-%m-%d %H:%M}"), html.Td(r.profile_id), html.Td(r.mode),
             html.Td(r.status.replace("_", " "), className=f"status-{r.status}"),
             html.Td(f"{r.llm_calls}"), html.Td(f"{r.tokens:,}"), html.Td(f"{secs // 60}m {secs % 60}s"),
-            html.Td([html.Div(f"{a.kind}: {a.message[:120]}", className="muted") for a in al[:3]]),
-            html.Td(html.A("report", href=f"/report/{r.run_id}", target="_blank")),
+            html.Td([html.Div(f"{a.kind}: {a.message[:120]}", className="muted") for a in al[:3]]
+                    + ([html.Div(resume_note(r))] if r.resumed_from else [])),
+            html.Td(html.Div(className="row", children=[html.A("report", href=f"/report/{r.run_id}", target="_blank"),
+                                                        resume_control(r, st)])),
         ]))
     return html.Table(className="t", children=[
         html.Thead(html.Tr([html.Th(x) for x in ["Started", "Profile", "Mode", "Status", "LLM calls", "Tokens", "Time",
@@ -301,7 +333,7 @@ def layout(_search: str = ""):
         html.H1("Runs"),
         html.P("Runs take minutes, because HorizonScan trades speed for accuracy. This page refreshes every few "
                "seconds; you can close it and come back.", className="lede"),
-        html.H2("Running now"), html.Div(id="runs-live", children=live_view()),
+        html.H2("Running now"), html.Div(id="runs-msg"), html.Div(id="runs-live", children=live_view()),
         html.H2("Telemetry"), html.Div(id="runs-charts", children=charts_view()),
         html.H2("Past runs"), html.Div(className="card", id="runs-history", children=history_view()),
     ])
@@ -313,8 +345,28 @@ def register(app):
     def poll(_n):
         return live_view(), history_view()
 
+    @app.callback(Output("runs-msg", "children"), Output("runs-live", "children", allow_duplicate=True),
+                  Output("runs-history", "children", allow_duplicate=True),
+                  Input({"type": "resume-run", "run": ALL, "at": ALL}, "n_clicks"), prevent_initial_call=True)
+    def resume(_clicks):
+        return resume_clicked(ctx.triggered_id, ctx.triggered[0]["value"] if ctx.triggered else None)
+
     @app.callback(Output("runs-charts", "children"), Input("runs-poll", "n_intervals"), prevent_initial_call=True)
     def charts(n):
         from dash import no_update
 
         return charts_view() if n and n % 5 == 0 else no_update
+
+
+def resume_clicked(trig, clicks):
+    """Resume the clicked failed run. Buttons re-drawn by the poll fire with no clicks; those are ignored."""
+    from ...runner import CannotResume, resume_run
+
+    if not clicks or not isinstance(trig, dict):
+        return no_update, no_update, no_update
+    try:
+        run = resume_run(trig["run"])
+    except CannotResume as exc:
+        return html.P(str(exc), className="warn"), no_update, no_update
+    return (html.P(f"Resuming {trig['run']} as run {run.run_id}. Sources it already searched are not searched "
+                   "again.", className="ok"), live_view(), history_view())
