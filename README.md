@@ -104,7 +104,7 @@ You type no commands and no IDs. Everything is a page, a list or a button.
 | Page | What you do there |
 |---|---|
 | **Setup** | Paste API keys and email settings (stored in your OS keychain); see which sources will run and the storage status; send a test email. |
-| **Profiles** | One profile at a time through four steps, shown as a **How it works** strip that marks what is done and opens the next step's panel (click any step to open it): **Profile** (make one with the profile assistant or the form, or change the picked one), **Plan** (the Retrieval Planner proposes search terms and qualifiers per source and the feed list; edit any of them, then **Approve plan**; edits pass the same checks as the planner's output, and the plan says whether the AI, the rule-based fallback or you wrote it), **Schedule or run** (schedule on or off, **Run now**), **Digest** (the profile's digests). |
+| **Profiles** | One profile at a time through four steps, shown as a **How it works** strip that marks what is done and opens the next step's panel (click any step to open it): **Profile** (make one with the profile assistant or the form, or change the picked one), **Plan** (the Retrieval Planner proposes search terms and qualifiers per source and the feed list; edit any of them, optionally **Dry run** it (every source is searched with the plan as shown, edits included, over the run's window, in a throwaway database, so nothing real changes and no Claude calls are made; it reports items, an on-topic estimate and the top results per source, failures and skipped sources, what a real run would still need, and the steps it would run next), then **Approve plan**; edits pass the same checks as the planner's output, and the plan says whether the AI, the rule-based fallback or you wrote it), **Schedule or run** (schedule on or off, **Run now**), **Digest** (the profile's digests). |
 | **Digests** | Pick a profile and a digest. Click a citation number to see the cited chunk and a link to the original. Rate bullets and items as relevant, not relevant or noise. |
 | **Review** | Decide held cases: approve, edit (the edit must pass the output check again) or reject a held digest; keep or remove a one-source "new best" claim; approve or drop a held-back chunk. |
 | **Runs** | Watch a run stage by stage; past runs with status and alerts; charts of LLM calls, tokens, run time, escalation rate and source failures; each run report. |
@@ -205,6 +205,7 @@ config.yaml                            every threshold, budget and model name
 profiles/example.yaml                  the starter profile (your profiles live in the app folder)
 src/horizonscan/
   locations.py                         the app folder for profiles and data, and the one-time move
+  dry_run.py                           try a plan before approving it (search only, throwaway database)
   cli.py                               entry point (web, run, plan, check-feeds, eval)
   config.py  schemas.py  storage.py    settings and secrets, Pydantic records, SQLite
   llm.py  embeddings.py                the one LLM wrapper and the embedder (budgets, traces, record/replay)

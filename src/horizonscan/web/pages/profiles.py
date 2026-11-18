@@ -11,8 +11,8 @@ from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from ...config import ALL_SOURCES, missing_required_keys
 from ...profiles import list_profiles, load_profile, profile_check, profile_path, save_profile, set_schedule
-from ...retrieval.search_plan import (ALLOWED_QUALIFIERS, decide, edit_plan, format_qualifiers, latest_plan,
-                                      make_plan, parse_qualifiers, plan_status, split_list)
+from ...retrieval.search_plan import (ALLOWED_QUALIFIERS, apply_edits, decide, edit_plan, format_qualifiers,
+                                      latest_plan, make_plan, parse_qualifiers, plan_status, split_list)
 from ...runner import active_run, start_run
 from ...scheduler import next_due
 from ...schemas import Digest, Run
@@ -204,6 +204,64 @@ def approve_with_edits(pid: str, queries, feeds):
                      *[html.Div(n, className="warn") for n in notes]])
 
 
+DRY_STATUS = {"waiting": ("waiting", "muted"), "running": ("searching…", "warn"), "ok": ("ok", "ok"),
+              "empty": ("found nothing", "warn"), "failed": ("failed", "bad"), "skipped": ("skipped", "warn")}
+
+
+def dry_view(d):
+    """A dry run's report: per source what the plan found, what a real run would need, what it would do next."""
+    if d is None:
+        return None
+    rows = []
+    for c in d.sources:
+        label, cls = DRY_STATUS.get(c.status, (c.status, ""))
+        found = "" if c.status in ("waiting", "running", "skipped") else str(c.items)
+        topic = "—" if c.on_topic is None else f"{c.on_topic} of {c.items}"
+        detail = c.error or ("; ".join(x["title"][:90] + (f" ({x['similarity']})" if "similarity" in x else "")
+                                       for x in c.samples))
+        if c.expanded:
+            detail = "few results, so the expansion terms were used too. " + detail
+        if c.status == "empty":
+            detail = "No items in the window. Try broader or different terms for this source."
+        rows.append(html.Tr([html.Td(html.B(c.source)), html.Td(label, className=cls), html.Td(found),
+                             html.Td(topic), html.Td(detail, className="muted dry-detail"),
+                             html.Td(f"{c.seconds}s" if c.seconds else "")]))
+    window = (f"{d.window_start:%Y-%m-%d} to {d.window_end:%Y-%m-%d}"
+              + (" (the first run's window)" if d.first_run else " (since the last run)"))
+    if d.status == "running":
+        head = html.P([html.Span("Dry run in progress… ", className="warn"),
+                       "Searching each source with this plan, as shown; nothing is saved."])
+    elif d.status == "failed":
+        head = html.P([html.Span("Dry run failed: ", className="bad"), d.error])
+    else:
+        problems = [c for c in d.sources if c.status in ("failed", "empty")]
+        verdict = (html.Span(f"{len(problems)} source(s) need a look: {', '.join(c.source for c in problems)}. "
+                             "Edit their terms and dry run again, or approve as is.", className="warn")
+                   if problems else html.Span("Every source returned results. If they look right, approve the plan.",
+                                              className="ok"))
+        head = html.P([html.B(f"Dry run done in {d.seconds}s: {d.total} items. "), verdict])
+    gate = f" (topic similarity at least {d.gate:.2f}; a rough guide)" if d.gate else ""
+    return html.Div(className="dry", children=[
+        html.H3("Dry run", style={"marginTop": 0}), head,
+        html.P(f"Window: {window}. Nothing real changes: a throwaway database is used, so the index, run history "
+               "and what counts as new next time are untouched. No Claude calls, no digest, no email.",
+               className="muted"),
+        html.Table(className="t", children=[
+            html.Thead(html.Tr([html.Th(x) for x in ["Source", "Result", "Items", f"On topic{gate}",
+                                                     "Top results, or the error", "Time"]])),
+            html.Tbody(rows)]),
+        html.H3("What a real run would need"),
+        html.Ul([html.Li(t, className=c) for c, t in d.checks]),
+        html.H3("What a real run would do next (not run in a dry run)"),
+        html.Ol([html.Li(t) for t in d.later]),
+    ]) if d.status != "running" else html.Div(className="dry", children=[
+        html.H3("Dry run", style={"marginTop": 0}), head,
+        html.Table(className="t", children=[html.Thead(html.Tr([html.Th(x) for x in
+                                                                ["Source", "Result", "Items", "On topic",
+                                                                 "Top results, or the error", "Time"]])),
+                                            html.Tbody(rows)])])
+
+
 # ---------------------------------------------------------------- step 3 and 4
 
 
@@ -380,9 +438,13 @@ def layout(_search: str = ""):
                 html.H2("Step 2 · Plan", className="panel-title"),
                 html.Div(className="row", children=[
                     html.Button("Make a plan", id="make-plan", className="btn"),
+                    html.Button("Dry run", id="dry-run", className="btn",
+                                title="Search every source with this plan, as shown, without changing anything"),
                     html.Button("Approve plan", id="approve-plan", className="btn primary"),
                     html.Button("Discard edits", id="discard-edits", className="btn")]),
                 dcc.Loading(html.Div(id="plan-result", style={"marginTop": "8px"})),
+                dcc.Interval(id="dry-tick", interval=1000, disabled=True),
+                html.Div(id="dry-view"),
                 html.Div(id="plan-view", style={"marginTop": "10px"}),
             ]),
             panel(2, [
@@ -462,7 +524,8 @@ def register(app):
                    [Output(f"panel-{i}", "style") for i in range(len(STEPS))]
 
     @app.callback(*step_outputs, Output("profile-panel-head", "children"), Output("plan-view", "children"),
-                  Output("approve-plan", "disabled"), Output("discard-edits", "disabled"), Output("make-plan", "children"),
+                  Output("approve-plan", "disabled"), Output("discard-edits", "disabled"), Output("dry-run", "disabled"),
+                  Output("make-plan", "children"),
                   Output("schedule-view", "children"), Output("toggle-schedule", "children"),
                   Output("toggle-schedule", "disabled"), Output("run-now", "disabled"), Output("digest-view", "children"),
                   Input("step", "data"), Input("pick-profile", "value"), Input("tick", "data"))
@@ -479,7 +542,7 @@ def register(app):
         styles = [{} if i == open_step else {"display": "none"} for i in range(len(STEPS))]
         if pid is None:
             head = html.P("Making a new profile. Pick one above to work on it instead.", className="muted")
-            return (*kids, *classes, *styles, head, plan_view(None), True, True, "Make a plan",
+            return (*kids, *classes, *styles, head, plan_view(None), True, True, True, "Make a plan",
                     html.P("Pick a profile first.", className="muted"), "Turn schedule on", True, True,
                     html.P("Pick a profile first.", className="muted"))
         p = load_profile(pid)
@@ -488,7 +551,7 @@ def register(app):
         has_plan = plan is not None and plan.fingerprint == p.fingerprint and ps != "rejected"
         head = [html.Span(["Picked: ", html.B(p.name), f" ({p.id})"]),
                 html.Button("Change this profile", id="edit-profile", className="btn")]
-        return (*kids, *classes, *styles, head, plan_editor(p, plan, ps), not has_plan, not has_plan,
+        return (*kids, *classes, *styles, head, plan_editor(p, plan, ps), not has_plan, not has_plan, not has_plan,
                 "Make a new plan" if has_plan else "Make a plan", schedule_view(p, ps),
                 "Turn schedule off" if p.schedule_on else "Turn schedule on", ps != "approved", ps != "approved",
                 digest_view(p))
@@ -529,6 +592,49 @@ def register(app):
             return msg, tick + 1, 2 if approved else 1, profile_table()  # approved: show step 3 to confirm it
         except (FileNotFoundError, ValueError, KeyError) as exc:
             return html.Span(str(exc), className="bad"), no_update, no_update, no_update
+
+    @app.callback(Output("dry-view", "children"), Output("dry-tick", "disabled"),
+                  Input("dry-run", "n_clicks"), State("pick-profile", "value"), *plan_edits,
+                  prevent_initial_call=True)
+    def start_dry_run(n, pid, t_ids, t_vals, q_ids, q_vals, f_vals):
+        """Dry run the plan as shown in the boxes, edits included, without saving them."""
+        from ... import dry_run as dr
+
+        if not n or not pid:
+            return no_update, no_update
+        p = load_profile(pid)
+        plan = latest_plan(pid)
+        if plan is None or plan.fingerprint != p.fingerprint:
+            return html.Span("Make a plan first.", className="warn"), True
+        trial = plan.model_copy(deep=True)
+        queries, feeds = collect_edits(t_ids, t_vals, q_ids, q_vals, f_vals)
+        try:
+            notes = apply_edits(trial, p, queries, feeds)
+        except ValueError as exc:
+            return html.Span(f"Cannot dry run: {exc}", className="bad"), True
+        progress = dr.start(p, trial)
+        view = dry_view(progress)
+        if notes:
+            view = html.Div([*[html.Div(x, className="warn") for x in notes], view])
+        return view, False
+
+    @app.callback(Output("dry-view", "children", allow_duplicate=True),
+                  Output("dry-tick", "disabled", allow_duplicate=True),
+                  Input("dry-tick", "n_intervals"), State("pick-profile", "value"), prevent_initial_call=True)
+    def poll_dry_run(_n, pid):
+        from ... import dry_run as dr
+
+        d = dr.latest(pid) if pid else None
+        if d is None:
+            return no_update, True
+        return dry_view(d), d.status != "running"
+
+    @app.callback(Output("dry-view", "children", allow_duplicate=True), Input("pick-profile", "value"),
+                  prevent_initial_call=True)
+    def clear_dry_run(pid):
+        from ... import dry_run as dr
+
+        return dry_view(dr.latest(pid)) if pid else None
 
     @app.callback(Output("action-result", "children"), Output("tick", "data", allow_duplicate=True),
                   Output("profile-table", "children", allow_duplicate=True),

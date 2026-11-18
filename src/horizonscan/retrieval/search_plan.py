@@ -185,6 +185,21 @@ def edit_plan(plan_id: str, queries: dict[str, dict], feeds: list[str] | None = 
     profile = load_profile(plan.profile_id)
     if plan.fingerprint != profile.fingerprint:
         raise ValueError("The profile changed after this plan was made. Make a new plan first.")
+    notes = apply_edits(plan, profile, queries, feeds)
+    plan.origin = "edited"
+    plan.edited_at = datetime.now(timezone.utc)
+    plan.status = "draft"
+    plan.approved_at = None
+    storage.put(plan)
+    return plan, notes
+
+
+def apply_edits(plan: SearchPlan, profile: Profile, queries: dict[str, dict],
+                feeds: list[str] | None = None) -> list[str]:
+    """Check the user's edits and apply them to plan in place (nothing is saved). Returns notes.
+
+    Raises ValueError when a source is left with no search terms.
+    """
     notes: list[str] = []
     new_queries = []
     for q in plan.queries:
@@ -229,12 +244,7 @@ def edit_plan(plan_id: str, queries: dict[str, dict], feeds: list[str] | None = 
             if f not in good:
                 notes.append(f"Not a feed URL, removed: {f}")
         plan.feeds = list(dict.fromkeys(good))
-    plan.origin = "edited"
-    plan.edited_at = datetime.now(timezone.utc)
-    plan.status = "draft"
-    plan.approved_at = None
-    storage.put(plan)
-    return plan, notes
+    return notes
 
 
 def latest_plan(profile_id: str, storage: Storage | None = None) -> SearchPlan | None:
