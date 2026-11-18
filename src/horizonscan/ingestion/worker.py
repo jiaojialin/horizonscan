@@ -15,6 +15,7 @@ import numpy as np
 
 from ..config import get_config, source_available
 from ..embeddings import Embedder, get_embedder
+from ..observability import activity
 from ..observability.alerts import alert
 from ..observability.trace import timed, trace
 from ..checkpoint import HOPS, Checkpoint, seeds_signature
@@ -58,6 +59,7 @@ class Worker:
         self.clients = clients if clients is not None else make_clients()
         self.use_docling = use_docling
         self.check_source_keys = check_source_keys  # off for offline snapshot clients
+        self._act: activity.Activity | None = None  # the harvest's live line, also used by process()
 
     # ------------------------------------------------------------ harvest
 
@@ -70,15 +72,17 @@ class Worker:
                              run_id=run.run_id, storage=self.storage, fetcher=fetcher,
                              max_items=int(get_config().ingestion["max_items_per_source"]))
         items: list[Item] = []
-        for source in profile.sources:
-            client = self.clients.get(source)
-            if client is None:
-                continue
+        act = self._act = activity.start(run.run_id, "harvest", self.storage)
+        names = [s for s in profile.sources if s in self.clients]
+        act.items(names)
+        for n, source in enumerate(names, 1):
+            client = self.clients[source]
             saved = checkpoint.items_for(source, plan) if checkpoint else None
             if saved is not None:
                 got, expanded, origin = saved
                 result.reused_sources[source] = origin
                 result.item_counts[source] = len(got)
+                act.item(source, activity.REUSED, f"{len(got)} items, saved earlier")
                 if expanded:
                     result.expanded.append(source)
                 trace(run.run_id, "harvest", "worker", storage=self.storage,
@@ -88,14 +92,18 @@ class Worker:
                 continue
             if self.check_source_keys and not source_available(source):
                 result.skipped_sources.append(source)
+                act.item(source, activity.SKIPPED, "key missing")
                 trace(run.run_id, "harvest", "worker", detail=f"{source}: skipped, key missing")
                 continue
+            act.item(source, activity.RUNNING)
+            act.line(f"Searching {source} ({n} of {len(names)})")
             with timed(run.run_id, "harvest", "worker", storage=self.storage) as tr:
                 try:
                     got, expanded = harvest_with_expansion(client, ctx)
                 except (SourceError, Exception) as exc:  # noqa: BLE001 - one source never stops the run
                     msg = str(exc)[:300]
                     result.failed_sources[source] = msg
+                    act.item(source, activity.FAILED, msg[:120])
                     alert(run.run_id, "source_failure", f"{source} failed: {msg}", self.storage)
                     tr["error"] = msg
                     tr["detail"] = f"{source}: failed"
@@ -103,6 +111,7 @@ class Worker:
                 if expanded:
                     result.expanded.append(source)
                 result.item_counts[source] = len(got)
+                act.item(source, activity.DONE, f"{len(got)} items{', terms widened' if expanded else ''}")
                 tr["detail"] = f"{source}: {len(got)} items{' (expanded)' if expanded else ''}"
                 tr["output_ids"] = [i.item_id for i in got][:200]
             if checkpoint:
@@ -115,6 +124,8 @@ class Worker:
         if isinstance(s2, SemanticScholarClient) and "semantic_scholar" in profile.sources \
                 and len(papers) < int(get_config().ingestion["sparse_threshold"]) * 3:
             # Hops depend only on the seed papers: a saved result counts when the seeds are exactly the same.
+            act.line(f"Following citations from {len(papers)} papers (Semantic Scholar)")
+            act.item("citation hops", activity.RUNNING)
             seeds = seeds_signature(papers)
             saved = checkpoint.items_for(HOPS, plan, sig=seeds) if checkpoint else None
             if saved is not None:
@@ -125,6 +136,7 @@ class Worker:
                 if checkpoint:
                     checkpoint.save_source(HOPS, plan, hops, sig=seeds)
             result.item_counts["citation_hops"] = len(hops)
+            act.item("citation hops", activity.DONE, f"{len(hops)} items")
             trace(run.run_id, "citation_hops", "worker", detail=f"{len(hops)} items from citation hops")
             items.extend(hops)
         return items
@@ -145,16 +157,19 @@ class Worker:
             if released:
                 checkpoint.save_released(released)
             released = checkpoint.released
-        result = self.process(harvested, profile, run, result, own_runs=own_runs)
+        result = self.process(harvested, profile, run, result, own_runs=own_runs, act=self._act)
         result.new_item_ids += [i for i in released if i not in result.new_item_ids]
         if not checkpoint and released:
             self.storage.kv_set(key, [])
         return result
 
     def process(self, harvested: list[Item], profile: Profile, run: Run,
-                result: IngestResult | None = None, own_runs: set[str] | None = None) -> IngestResult:
+                result: IngestResult | None = None, own_runs: set[str] | None = None,
+                act: activity.Activity | None = None) -> IngestResult:
         """Dedup, link, parse, hold back, chunk, embed and store. Used by harvests and follow-ups."""
         result = result or IngestResult()
+        act = act or activity.Activity(None, "")  # follow-up searches report nothing
+        act.line(f"Removing duplicates among {len(harvested)} items")
         harvested = merge_by_id(harvested)
         own_runs = (own_runs or set()) | {run.run_id}
         counted: dict[str, bool] = {}
@@ -195,12 +210,14 @@ class Worker:
             self.store.tag_topic(reuse_chunks, profile.id)
             result.chunks_reused += len(reuse_chunks)
 
+        act.line(f"Linking {len(fresh)} new items across sources")
         self._link(fresh, profile, run)
 
         fetcher = PoliteFetcher(self.storage, run.run_id)
         parser = PaperParser(fetcher, use_docling=self.use_docling)
         with timed(run.run_id, "parse", "worker", storage=self.storage) as tr:
-            for item in fresh:
+            for k, item in enumerate(fresh, 1):
+                act.line(f"Reading item {k} of {len(fresh)}: {item.title[:70]}")
                 parser.parse(item)
                 if item.parse_method == "abstract_only":
                     result.abstract_only.append(item.item_id)
@@ -221,6 +238,7 @@ class Worker:
             else:
                 clean.append(c)
 
+        act.line(f"Embedding {len(clean)} chunks (Gemini) and storing them")
         with timed(run.run_id, "embed_store", "worker", storage=self.storage) as tr:
             vectors = self.embedder.embed_documents([embed_text(c) for c in clean], run.run_id) if clean else None
             kept_chunks: list[Chunk] = []

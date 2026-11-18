@@ -8,6 +8,7 @@ import plotly.graph_objects as go
 from dash import ALL, Input, Output, ctx, dcc, html, no_update
 
 from ... import checkpoint as checkpoints
+from ...observability import activity
 from ...config import get_config
 from ...schemas import Alert, ReviewCase, Run, TraceRecord
 from ...storage import get_storage
@@ -153,9 +154,55 @@ function(n) {
 """
 
 
+ITEM_MARK = {"waiting": "·", "running": "●", "done": "✓", "failed": "✗", "skipped": "–", "reused": "↺"}
+ITEM_HELP = {"waiting": "not searched yet", "running": "being searched now", "done": "searched",
+             "failed": "the search failed", "skipped": "skipped: its key is not set",
+             "reused": "read from the failed run's saved results, not searched again"}
+
+
+def harvest_items(run: Run, act: dict | None) -> dict[str, dict]:
+    """Per source: state and note. Live from the run's activity; for a finished run, from the run record."""
+    if act and act.get("stage") == "harvest" and act.get("items"):
+        return act["items"]
+    out: dict[str, dict] = {}
+    for s, n in run.item_counts.items():
+        out[s.replace("_", " ")] = {"state": "reused" if s in run.reused_sources else "done", "note": f"{n} items"}
+    for s in run.failed_sources:
+        out.setdefault(s, {"state": "failed", "note": ""})
+    return out
+
+
+def _items_view(entries: dict[str, dict]):
+    """One short line per source: mark, name, and the item count or a live timer; the full note on hover."""
+    rows = []
+    for name, e in entries.items():
+        state, note = e.get("state", "waiting"), e.get("note") or ""
+        if state == "running":
+            tail = [" ", live_secs(activity.seconds_since(e.get("since")))]
+        elif state in ("done", "reused") and note.split(" ")[0].isdigit():
+            tail = [html.Span(f" {note.split(' ')[0]}", className="flow-item-count")]
+        else:
+            tail = []
+        hover = f"{name}: {ITEM_HELP.get(state, state)}" + (f" ({note})" if note else "")
+        rows.append(html.Li(className=f"flow-item {state}", title=hover,
+                            children=[html.Span(ITEM_MARK.get(state, "·"), className="flow-item-mark"),
+                                      html.Span(name.replace("_", " "), className="flow-item-name"), *tail]))
+    return html.Ul(rows, className="flow-items") if rows else None
+
+
+def _live_line(act: dict | None, stage: str, state: str):
+    """What the stage is doing now (or, for a failed run, what it was doing when it stopped)."""
+    if not act or act.get("stage") != stage or not act.get("line") or state not in ("current", "failed"):
+        return None
+    timer = [" · ", live_secs(activity.seconds_since(act.get("since")))] if state == "current" else []
+    return html.Div([("Stopped while: " if state == "failed" else "Now: "), act["line"], *timer],
+                    className="flow-live")
+
+
 def flow_view(run: Run, storage=None):
     """The run as a diagram: one box per stage, marked by who runs it and how far it got."""
     nodes = stage_timeline(run, storage)
+    act = activity.current(run.run_id, storage) if run.status in ("queued", "running", "failed") else None
     items = []
     for i, n in enumerate(nodes):
         stats = [x for x in [f"{n['llm_calls']} LLM call{'s' if n['llm_calls'] != 1 else ''}" if n["llm_calls"] else "",
@@ -181,6 +228,8 @@ def flow_view(run: Run, storage=None):
                 for r in STAGE_ROLES.get(n["stage"], [])]) if n["stage"] in STAGE_ROLES else None,
             html.Div([STATE_TEXT[n["state"]], *timing, f" · {' · '.join(stats)}" if stats else ""],
                      className="flow-state"),
+            _live_line(act, n["stage"], n["state"]),
+            _items_view(harvest_items(run, act)) if n["stage"] == "harvest" and n["state"] != "waiting" else None,
             html.Div(n["note"], className="flow-note") if n["note"] else None,
         ]))
     return html.Div([

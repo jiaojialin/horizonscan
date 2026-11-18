@@ -231,6 +231,11 @@ class Pipeline:
             # Baselines run without checks: claims go out as written, for comparison.
             st.checked = baselines_unchecked(st.draft)
             return st
+        from .observability import activity
+
+        n = len(st.draft.get("executive_summary", [])) + len(st.draft.get("bullets", []))
+        activity.start(st.run.run_id, "check_output", self.storage,
+                       f"Checking {n} claims against their cited chunks")
         st.checked, st.report = check_draft(st.draft, st.chunks)
         trace(st.run.run_id, "output_check", "output_checker",
               scores={"claims": len(st.report.claims), "dropped": len(st.report.dropped),
@@ -347,6 +352,10 @@ class Pipeline:
             alert(run.run_id, "run_failed", f"digest render failed: {exc}", self.storage)
         run.stage = "done"
         self.storage.put(run)
+        from .observability import activity
+
+        if run.status != "failed":  # a failed run keeps its last line: it shows where the run stopped
+            activity.clear(run.run_id, self.storage)
         if run.status != "failed":
             if st.checkpoint and st.checkpoint.released:  # approved chunks this run used are now done
                 key = f"released:{st.profile.id}"
