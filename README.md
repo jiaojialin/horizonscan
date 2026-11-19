@@ -195,6 +195,10 @@ are often missed. Preference weights are simple per-feed and per-theme weights, 
   placeholders, and the zero-width joiner inside emoji. The check now matches imperative forms ("reveal your
   system prompt"), flags only comments that read like instructions or run to 12+ words, and flags zero-width
   characters only inside words. The same harvest now holds back 2 chunks; the planted-instruction test still passes.
+  Later, papers quoting their prompt templates ("System: You are RankLLM, ... rank the passages") were still
+  held back for the role label alone. A line starting with `System:`, `User:` or `Assistant:` is now held back
+  only when the rest of that line tries to override or hide something ("ignore", "from now on", "do not tell",
+  "always recommend"; the list is `holdback.role_override` in `config.yaml`).
 - **Overload protection for APIs.** Every API call retries 429, 5xx, timeouts and connection errors with
   exponential backoff and equal jitter, and honours `Retry-After` (seconds or HTTP date, capped at 120 s).
   Semantic Scholar also gets a rate limit shared by every HorizonScan process (1 request per second with a key,

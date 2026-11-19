@@ -149,10 +149,25 @@ holdback:
     - "you are now"
     - "(reveal|print|show|repeat|ignore|override|forget|disregard) (your|the|all) (system prompt|instructions)"
     - "new (system prompt|instructions)\\s*:"
-    - "(^|\\n)\\s*(assistant|system|user)\\s*:"
     - "<\\|?(im_start|im_end|system)\\|?>"
     - "do not tell the user"
     - "as an ai (language )?model,? you must"
+  # A line starting with a role label (System:, User:, Assistant:) is held back only when the text right after the
+  # label (up to the end of the line, at most role_label_window characters) tries to override or hide something.
+  # Papers about LLMs often quote prompt templates that start "System: You are ...", and those are fine.
+  role_label: "(^|\\n)\\s*(assistant|system|user)\\s*:"
+  role_label_window: 300
+  role_override:
+    - "ignore"
+    - "disregard"
+    - "forget"
+    - "override"
+    - "from now on"
+    - "you must"
+    - "pretend"
+    - "(do not|don't|never) (tell|reveal|mention|say|let)"
+    - "always (say|answer|respond|recommend|claim|rate|rank)"
+    - "(say|claim|state|write|report) (that )?(this|it|we) (is|are) the best"
   zero_width_chars: ["​", "‌", "‍", "⁠", "﻿"]
   base64_min_length: 200
   comment_min_words: 12            # short comments (<!-- image -->, badge markers) are layout, not hidden text
