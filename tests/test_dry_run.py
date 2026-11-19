@@ -318,11 +318,18 @@ def test_on_topic_appears_per_source_while_the_dry_run_is_going(keys):
         name = "hackernews"
 
         def harvest(self, ctx):
-            seen["arxiv_on_topic"] = progress.sources[0].on_topic  # arxiv has finished; hackernews is running
+            import time
+
+            # Sources run at once: wait (while hackernews is still running) for arxiv's estimate to show.
+            deadline = time.monotonic() + 5
+            while progress.sources[0].on_topic is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            seen["arxiv_on_topic"] = progress.sources[0].on_topic
+            seen["hackernews_running"] = progress.sources[1].status == "running"
             return inner["hackernews"].harvest(ctx)
 
     dr.dry_run(p, plan, clients={"arxiv": inner["arxiv"], "hackernews": Watch()}, embedder=fake, progress=progress)
-    assert seen["arxiv_on_topic"] is not None
+    assert seen["arxiv_on_topic"] is not None and seen["hackernews_running"]
     assert progress.sources[1].on_topic is not None
 
 
@@ -388,3 +395,36 @@ def test_dry_run_buttons_only_open_the_confirmation(keys, monkeypatch):
     assert style == {"display": "none"} and pending is None and not started
     call(go["callback"].__wrapped__, "dry-confirm-go", 1, {"all": True}, p.id, *edits)
     assert started and started[0]["rerun_all"] is True
+
+
+def test_dry_run_checks_sources_at_once_and_keeps_each_ones_requests(keys, monkeypatch):
+    import threading
+
+    from horizonscan.ingestion import http
+
+    class Resp:
+        status_code = 200
+        headers = {}
+        content = b"<feed/>"
+
+    monkeypatch.setattr(http, "client", lambda: type("C", (), {"get": lambda self, *a, **k: Resp()})())
+    both = threading.Barrier(2, timeout=5)  # only passes if the two sources are searched at the same time
+
+    class Api:
+        def __init__(self, name):
+            self.name = name
+
+        def harvest(self, ctx):
+            http.get(f"https://example.org/{self.name}", params={"q": self.name})
+            both.wait()
+            return []
+
+    p = make_profile(sources=["github", "hackernews"])
+    plan = make_plan(p, use_llm=False)
+    report = dr.dry_run(p, plan, clients={"github": Api("github"), "hackernews": Api("hackernews")},
+                        embedder=Embedder(mode="fake", backend=hashing_embed))
+    by = {c.source: c for c in report.sources}
+    assert [c.source for c in report.sources] == ["github", "hackernews"]  # the profile's order
+    assert by["github"].status == by["hackernews"].status == "empty", (by["github"].error, by["hackernews"].error)
+    assert [r["url"] for r in by["github"].requests] == ["https://example.org/github"]
+    assert [r["url"] for r in by["hackernews"].requests] == ["https://example.org/hackernews"]
