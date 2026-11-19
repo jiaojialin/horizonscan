@@ -12,6 +12,9 @@ from .config import get_config, load_env
 
 def main(argv: list[str] | None = None) -> int:
     load_env()
+    from .net import prefer_ipv4_if_needed
+
+    prefer_ipv4_if_needed()  # a broken IPv6 route otherwise costs about a minute per new connection
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     for noisy in ("httpx", "chromadb", "LiteLLM", "urllib3", "docling"):
         logging.getLogger(noisy).setLevel(logging.WARNING)

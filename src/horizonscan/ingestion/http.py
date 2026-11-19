@@ -50,16 +50,19 @@ def user_agent() -> str:
 
 
 _client: httpx.Client | None = None
+_client_lock = threading.Lock()
 
 
 def client() -> httpx.Client:
+    """One shared HTTP client (httpx clients are thread-safe; sources are searched in parallel)."""
     global _client
-    if _client is None:
-        _client = httpx.Client(
-            timeout=float(get_config().polite_fetch["timeout_seconds"]),
-            headers={"User-Agent": user_agent()},
-            follow_redirects=True,
-        )
+    with _client_lock:
+        if _client is None:
+            _client = httpx.Client(
+                timeout=float(get_config().polite_fetch["timeout_seconds"]),
+                headers={"User-Agent": user_agent()},
+                follow_redirects=True,
+            )
     return _client
 
 
@@ -231,7 +234,14 @@ class PoliteFetcher:
         self._last: dict[str, float] = {}
         self._count: dict[str, int] = {}
         self._robots: dict[str, RobotFileParser | None] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # guards the per-site lock table
+        self._host_locks: dict[str, threading.Lock] = {}
+
+    def _host_lock(self, host: str) -> threading.Lock:
+        """One lock per site: the delay between two fetches of one site holds, while sources searched in
+        parallel fetch from different sites without waiting on each other."""
+        with self._lock:
+            return self._host_locks.setdefault(host, threading.Lock())
 
     def _robots_for(self, url: str) -> RobotFileParser | None:
         parts = urlparse(url)
@@ -275,7 +285,7 @@ class PoliteFetcher:
     def fetch(self, url: str, *, allow_refetch: bool = False, binary: bool = False) -> str | bytes | None:
         """Return the page HTML (or bytes), or None when policy forbids it or it fails."""
         host = urlparse(url).netloc
-        with self._lock:
+        with self._host_lock(host):
             if not allow_refetch and self.already_fetched(url):
                 page = None if binary else self.cached(url)
                 log.info("%s %s: fetched before", "cached" if page else "skip", url)

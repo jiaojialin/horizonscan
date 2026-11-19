@@ -7,6 +7,7 @@ update and deleted when the run ends; the history stays in the traces. Writing i
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import datetime, timezone
 from typing import Any
 
@@ -34,30 +35,42 @@ class Activity:
         self.stage = stage
         self.storage = storage
         self.data: dict[str, Any] = {"stage": stage, "line": "", "since": _now(), "items": {}}
+        self._lock = threading.RLock()  # the harvest updates it from several threads
 
-    def line(self, text: str) -> None:
-        """What the stage is doing now; its timer restarts."""
-        self.data["line"], self.data["since"] = text, _now()
-        self._write()
+    def line(self, text: str, keep_timer: bool = False) -> None:
+        """What the stage is doing now; its timer restarts unless keep_timer."""
+        with self._lock:
+            if text != self.data["line"] or not keep_timer:
+                self.data["line"] = text
+                if not keep_timer:
+                    self.data["since"] = _now()
+            self._write()
 
     def item(self, name: str, state: str, note: str = "") -> None:
         """One entry of a list, such as a source in the harvest."""
-        entry = self.data["items"].setdefault(name, {})
-        if state == RUNNING and entry.get("state") != RUNNING:
-            entry["since"] = _now()
-        entry.update(state=state, note=note)
-        self._write()
+        with self._lock:
+            entry = self.data["items"].setdefault(name, {})
+            if state == RUNNING and entry.get("state") != RUNNING:
+                entry["since"] = _now()
+            entry.update(state=state, note=note)
+            self._write()
 
     def items(self, names: list[str]) -> None:
         """Start a list with every entry waiting."""
-        self.data["items"] = {n: {"state": WAITING, "note": ""} for n in names}
-        self._write()
+        with self._lock:
+            self.data["items"] = {n: {"state": WAITING, "note": ""} for n in names}
+            self._write()
+
+    def in_state(self, state: str) -> list[str]:
+        with self._lock:
+            return [n for n, e in self.data["items"].items() if e.get("state") == state]
 
     def _write(self) -> None:
         if not self.run_id:
             return
         try:
-            (self.storage or get_storage()).kv_set(_key(self.run_id), self.data)
+            with self._lock:
+                (self.storage or get_storage()).kv_set(_key(self.run_id), self.data)
         except Exception as exc:  # noqa: BLE001 - progress display must never break a run
             log.debug("activity write failed: %s", exc)
 

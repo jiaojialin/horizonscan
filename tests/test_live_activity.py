@@ -52,7 +52,7 @@ def test_each_stage_says_what_it_is_doing(fake_llm, no_parse, cfg, keys, lines):
     run = _pipe(clients()).run(p)
     assert run.status in ("delivered", "held_for_review")
     text = "\n".join(lines)
-    for expected in ["harvest: Searching arxiv (1 of 4)", "harvest: Searching hackernews (4 of 4)",
+    for expected in ["harvest: Searching ", "sources done)",
                      "harvest/github: running", "harvest/github: done", "harvest: Linking",
                      "harvest: Reading item 1 of", "harvest: Embedding", "cluster: Grouping",
                      "cluster: Naming theme 1 of", "retrieve: Theme 1 of",

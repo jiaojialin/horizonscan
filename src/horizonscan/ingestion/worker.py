@@ -7,8 +7,10 @@ embeds and stores.
 """
 from __future__ import annotations
 
+import contextvars
 import logging
-from dataclasses import dataclass, field
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 import numpy as np
@@ -75,8 +77,9 @@ class Worker:
         act = self._act = activity.start(run.run_id, "harvest", self.storage)
         names = [s for s in profile.sources if s in self.clients]
         act.items(names)
-        for n, source in enumerate(names, 1):
-            client = self.clients[source]
+        found: dict[str, list[Item]] = {}
+        pending: list[str] = []
+        for source in names:
             saved = checkpoint.items_for(source, plan) if checkpoint else None
             if saved is not None:
                 got, expanded, origin = saved
@@ -88,35 +91,68 @@ class Worker:
                 trace(run.run_id, "harvest", "worker", storage=self.storage,
                       detail=f"{source}: {len(got)} items, saved by run {origin} (not searched again)",
                       output_ids=[i.item_id for i in got][:200])
-                items.extend(got)
+                found[source] = got
                 continue
             if self.check_source_keys and not source_available(source):
                 result.skipped_sources.append(source)
                 act.item(source, activity.SKIPPED, "key missing")
                 trace(run.run_id, "harvest", "worker", detail=f"{source}: skipped, key missing")
                 continue
+            pending.append(source)
+
+        def progress() -> None:
+            running, total = act.in_state(activity.RUNNING), len(names)
+            done = total - len(act.in_state(activity.WAITING)) - len(running)
+            if running:
+                act.line(f"Searching {', '.join(running)} ({done} of {total} sources done)", keep_timer=True)
+
+        def search(source: str):
+            """One source, in a worker thread (or inline). Returns (source, items, expanded, error)."""
             act.item(source, activity.RUNNING)
-            act.line(f"Searching {source} ({n} of {len(names)})")
+            progress()
+            own = replace(ctx, plan=ctx.plan.model_copy(deep=True))  # query expansion edits the plan it gets
             with timed(run.run_id, "harvest", "worker", storage=self.storage) as tr:
                 try:
-                    got, expanded = harvest_with_expansion(client, ctx)
+                    got, expanded = harvest_with_expansion(self.clients[source], own)
                 except (SourceError, Exception) as exc:  # noqa: BLE001 - one source never stops the run
                     msg = str(exc)[:300]
-                    result.failed_sources[source] = msg
-                    act.item(source, activity.FAILED, msg[:120])
-                    alert(run.run_id, "source_failure", f"{source} failed: {msg}", self.storage)
-                    tr["error"] = msg
-                    tr["detail"] = f"{source}: failed"
-                    continue
+                    tr["error"], tr["detail"] = msg, f"{source}: failed"
+                    return source, None, False, msg
+                tr["detail"] = f"{source}: {len(got)} items{' (expanded)' if expanded else ''}"
+                tr["output_ids"] = [i.item_id for i in got][:200]
+            return source, got, expanded, None
+
+        def record(outcome) -> None:
+            """In the calling thread, as each source finishes: results, alert, checkpoint, live list."""
+            source, got, expanded, msg = outcome
+            if msg is not None:
+                result.failed_sources[source] = msg
+                act.item(source, activity.FAILED, msg[:120])
+                alert(run.run_id, "source_failure", f"{source} failed: {msg}", self.storage)
+            else:
                 if expanded:
                     result.expanded.append(source)
                 result.item_counts[source] = len(got)
                 act.item(source, activity.DONE, f"{len(got)} items{', terms widened' if expanded else ''}")
-                tr["detail"] = f"{source}: {len(got)} items{' (expanded)' if expanded else ''}"
-                tr["output_ids"] = [i.item_id for i in got][:200]
-            if checkpoint:
-                checkpoint.save_source(source, plan, got, expanded)
-            items.extend(got)
+                if checkpoint:
+                    checkpoint.save_source(source, plan, got, expanded)
+                found[source] = got
+            progress()
+
+        # Sources are different sites and APIs, so they are searched in parallel (ingestion.parallel_sources);
+        # the polite-fetch delay still holds per site. Each thread carries the caller's context (the storage
+        # in use, the dry run's request log).
+        workers = max(1, int(get_config().ingestion.get("parallel_sources", 1)))
+        if workers == 1 or len(pending) <= 1:
+            for source in pending:
+                record(search(source))
+        else:
+            with ThreadPoolExecutor(max_workers=min(workers, len(pending)), thread_name_prefix="harvest") as pool:
+                futures = [pool.submit(contextvars.copy_context().run, search, s) for s in pending]
+                for f in as_completed(futures):
+                    record(f.result())
+        for source in names:  # the same order as the profile's sources, however they finished
+            items.extend(found.get(source, []))
 
         papers = [i for i in items if i.source_type == "paper"]
         s2 = self.clients.get("semantic_scholar")
