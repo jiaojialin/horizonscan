@@ -16,9 +16,9 @@ class InputCheckError(RuntimeError):
 
 def check_profile(profile: Profile) -> None:
     if not profile.scope.strip():
-        raise InputCheckError("schema_failure", "the profile has no scope")
+        raise InputCheckError("schema_failure", "the topic profile has no scope")
     if not profile.window_days:
-        raise InputCheckError("schema_failure", "the profile has no time window")
+        raise InputCheckError("schema_failure", "the topic profile has no time window")
 
 
 def check_plan(profile: Profile, storage: Storage) -> SearchPlan:
@@ -27,7 +27,7 @@ def check_plan(profile: Profile, storage: Storage) -> SearchPlan:
         raise InputCheckError(
             "unconfirmed_plan",
             f"profile '{profile.id}' has no approved search plan for its current version. "
-            "Open the Profiles page, click Make plan, then Approve.",
+            "Open the Topic Profiles page, click Make plan, then Approve.",
         )
     return plan
 

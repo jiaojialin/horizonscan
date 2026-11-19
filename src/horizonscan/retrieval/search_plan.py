@@ -88,7 +88,7 @@ def deterministic_plan(profile: Profile) -> PlanDraft:
         if q.source == "arxiv":
             q.qualifiers = [Qualifier(key="categories", value="cs.AI,cs.CL,cs.LG")]
     return PlanDraft(queries=qs, arxiv_feed_categories=["cs.AI", "cs.CL", "cs.LG"],
-                     rationale="Default plan: the profile's include terms for every source.")
+                     rationale="Default plan: the topic profile's include terms for every source.")
 
 
 def sanitise(draft: PlanDraft, profile: Profile) -> PlanDraft:
@@ -197,7 +197,7 @@ def edit_plan(plan_id: str, queries: dict[str, dict], feeds: list[str] | None = 
         raise KeyError(plan_id)
     profile = load_profile(plan.profile_id)
     if plan.fingerprint != profile.fingerprint:
-        raise ValueError("The profile changed after this plan was made. Make a new plan first.")
+        raise ValueError("The topic profile changed after this plan was made. Make a new plan first.")
     notes = apply_edits(plan, profile, queries, feeds)
     plan.origin = "edited"
     plan.edited_at = datetime.now(timezone.utc)
@@ -250,7 +250,7 @@ def apply_edits(plan: SearchPlan, profile: Profile, queries: dict[str, dict],
     if feeds is not None:
         if "rss" not in profile.sources:
             if feeds:
-                notes.append("Feeds are ignored: this profile does not use the rss source.")
+                notes.append("Feeds are ignored: this topic profile does not use the rss source.")
             feeds = []
         good = [f for f in feeds if URL_OK.match(f)]
         for f in feeds:

@@ -100,5 +100,5 @@ def resume_run(run_id: str, storage: Storage | None = None) -> Run:
     if active_run(old.profile_id, storage):
         raise CannotResume(f"A run of {old.profile_id} is going now. Resume after it finishes.")
     if missing_required_keys():
-        raise CannotResume(f"Set these keys on the Setup page first: {', '.join(missing_required_keys())}.")
+        raise CannotResume(f"Set these keys on the Settings page first: {', '.join(missing_required_keys())}.")
     return start_run(old.profile_id, old.mode, storage, resume_from=old.run_id)

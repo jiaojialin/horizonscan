@@ -8,7 +8,7 @@ import yaml
 from pydantic import ValidationError
 
 from .config import profiles_dir
-from .schemas import Profile
+from .schemas import Cadence, Profile
 
 EXAMPLE_ID = "example"
 
@@ -27,12 +27,12 @@ def profile_check(text_or_data: str | dict) -> CheckResult:
     except yaml.YAMLError as exc:
         return CheckResult(False, None, [f"not valid YAML: {exc}"])
     if not isinstance(data, dict):
-        return CheckResult(False, None, ["a profile must be a YAML mapping"])
+        return CheckResult(False, None, ["a topic profile must be a YAML mapping"])
     errors = []
     if not data.get("scope"):
-        errors.append("scope: a profile must name a scope")
+        errors.append("scope: a topic profile must name a scope")
     if data.get("window_days") in (None, ""):
-        errors.append("window_days: a profile must set a time window")
+        errors.append("window_days: a topic profile must set a time window")
     data.pop("fingerprint", None)
     try:
         profile = Profile.model_validate(data)
@@ -92,6 +92,14 @@ def save_profile(profile: Profile, overwrite: bool = False, directory: Path | No
         raise FileExistsError(f"{path.name} already exists")
     path.write_text(to_yaml(profile), encoding="utf-8")
     return path
+
+
+def set_cadence(profile_id: str, cadence: str, directory: Path | None = None) -> Profile:
+    """How often the schedule runs it. Not part of the fingerprint, so the approved plan stays approved."""
+    profile = load_profile(profile_id, directory)
+    profile.cadence = Cadence(cadence)
+    save_profile(profile, overwrite=True, directory=directory)
+    return profile
 
 
 def set_schedule(profile_id: str, on: bool, directory: Path | None = None) -> Profile:

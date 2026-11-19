@@ -25,14 +25,14 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--open", action="store_true", help="open the browser")
     w.add_argument("--no-scheduler", action="store_true")
 
-    r = sub.add_parser("run", help="run one profile now (what the web app's Run now does)")
+    r = sub.add_parser("run", help="run one topic profile now (what the web app's Run now does)")
     r.add_argument("--profile", required=True)
     r.add_argument("--run-id")
     r.add_argument("--mode", default="full", choices=["full", "rag_single", "prompt_only"])
     r.add_argument("--resume-from", metavar="RUN_ID",
                    help="resume this failed run: reuse the sources it already searched, search only the rest")
 
-    p = sub.add_parser("plan", help="make a search plan for a profile")
+    p = sub.add_parser("plan", help="make a search plan for a topic profile")
     p.add_argument("--profile", required=True)
     p.add_argument("--approve", action="store_true")
 

@@ -1,6 +1,6 @@
 """The local Dash web app: the only interface the user needs. Bound to 127.0.0.1.
 
-Pages: Setup, Profiles, Digests, Review, Runs, Evaluation. The scheduler runs inside
+Pages: Summary, Profiles, Review, Runs, Evaluation, and Settings at the bottom. The scheduler runs inside
 this process. The user picks profiles, runs and digests from lists and never types an ID.
 """
 from __future__ import annotations
@@ -15,21 +15,22 @@ from flask import abort, send_file
 from ..config import load_env
 from ..schemas import Digest, Run
 from ..storage import get_storage
-from .pages import digests, evaluation, profiles, review, runs, setup
+from .pages import digests, evaluation, profiles, review, runs, setup, welcome
 
 # numpy is imported here, once, before the server starts its request threads. Otherwise the first import can
 # happen lazily in one thread (a dry run, an embedding) while plotly, drawing a chart in another request, finds the
 # half-loaded module in sys.modules (plotly checks sys.modules without importing) and fails with "partially
 # initialized module 'numpy' has no attribute 'ndarray'".
 
-PAGES = [
-    ("/", "Setup", setup),
-    ("/profiles", "Profiles", profiles),
-    ("/digests", "Digests", digests),
+PAGES = [  # in sidebar order; the last one (Settings) sits at the bottom
+    ("/", "Summary", digests),
+    ("/profiles", "Topic Profiles", profiles),
     ("/review", "Review", review),
     ("/runs", "Runs", runs),
     ("/evaluation", "Evaluation", evaluation),
+    ("/settings", "Settings", setup),
 ]
+ALIASES = {"/summary": "/", "/digests": "/", "/setup": "/settings"}  # older links (e.g. in sent emails) still work
 
 
 def build_id(app: dash.Dash) -> str:
@@ -58,16 +59,22 @@ def create_app(start_scheduler: bool = True) -> dash.Dash:
     @app.callback(Output("nav", "children"), Output("page", "children"), Input("url", "pathname"),
                   Input("url", "search"))
     def route(path, search):
-        path = path or "/"
-        links = [html.Div(className="brand", children=["HorizonScan", html.Small("research horizon scanning")])]
-        links += [dcc.Link(name, href=href, className="active" if path == href else "") for href, name, _ in PAGES]
+        path = ALIASES.get(path or "/", path or "/")
+        brand = html.Div(className="brand", children=["HorizonScan", html.Small("research horizon scanning")])
+        if welcome.needed():  # first run (or a required key was removed): the setup flow replaces every page
+            return [brand], welcome.layout()
+        link = lambda href, name: dcc.Link(name, href=href, className="active" if path == href else "")  # noqa: E731
+        links = [brand]
+        links += [link(href, name) for href, name, _ in PAGES[:-1]]
+        links += [html.Div(className="nav-bottom", children=[link(PAGES[-1][0], PAGES[-1][1])])]
         for href, _, mod in PAGES:
             if path == href:
                 return links, mod.layout(search or "")
-        return links, html.Div([html.H1("Not found"), dcc.Link("Back to Setup", href="/")])
+        return links, html.Div([html.H1("Not found"), dcc.Link("Back to Summary", href="/")])
 
     for _, _, mod in PAGES:
         mod.register(app)
+    welcome.register(app)
 
     server = app.server
 

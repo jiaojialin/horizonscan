@@ -65,7 +65,7 @@ class FileStore:
             os.chmod(self.path.parent, stat.S_IRWXU)
         fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write("# HorizonScan keys. Written by the Setup page; keep this file private.\n")
+            fh.write("# HorizonScan keys. Written by the Settings page; keep this file private.\n")
             fh.writelines(f"{k}={_quote(v)}\n" for k, v in sorted(current.items()))
         if sys.platform != "win32":
             os.chmod(self.path, stat.S_IRUSR | stat.S_IWUSR)

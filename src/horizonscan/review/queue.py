@@ -122,7 +122,7 @@ def decide(case_id: str, decision: str, edit: str | None = None, storage: Storag
     case.decided_at = datetime.now(timezone.utc)
     storage.put(case)
     if digest:
-        # Edited summary claims change the summary that the email and the Digests page show.
+        # Edited summary claims change the summary that the email and the Summary page show.
         digest.summary = " ".join(c.text for c in ordered_claims(digest, storage) if c.theme_id is None)
         storage.put(digest)
         _rerender(digest, storage)

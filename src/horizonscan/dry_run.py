@@ -164,13 +164,13 @@ def readiness(profile: Profile) -> list[tuple[str, str]]:
                   else ("ok", "Required keys are set (Claude and Gemini)."))
     skipped = [s for s in profile.sources if not source_available(s)]
     if skipped:
-        checks.append(("warn", f"Skipped for a missing key: {', '.join(skipped)} (set it on the Setup page)."))
+        checks.append(("warn", f"Skipped for a missing key: {', '.join(skipped)} (set it on the Settings page)."))
     if profile.notify and smtp_configured():
         checks.append(("ok", f"The digest email would go to {profile.notify}."))
     elif profile.notify:
-        checks.append(("warn", "No email would be sent: SMTP is not set up. The digest is still on the Digests page."))
+        checks.append(("warn", "No email would be sent: SMTP is not set up. The digest is still on the Summary page."))
     else:
-        checks.append(("warn", "No notify address in the profile, so no email. The digest is still on the Digests page."))
+        checks.append(("warn", "No notify address in the topic profile, so no email. The digest is still on the Summary page."))
     if not get_secret("SEMANTIC_SCHOLAR_API_KEY") and "semantic_scholar" in profile.sources:
         checks.append(("warn", "Semantic Scholar without a key is slow and often refused (429); a free key helps."))
     return checks

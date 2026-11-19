@@ -72,14 +72,14 @@ class Profile(Record):
     @classmethod
     def _scope(cls, v: str) -> str:
         if not v or not v.strip():
-            raise ValueError("a profile must name a scope")
+            raise ValueError("a topic profile must name a scope")
         return v.strip()
 
     @field_validator("window_days")
     @classmethod
     def _window(cls, v: int) -> int:
         if v is None or v < 1 or v > 365:
-            raise ValueError("a profile must set a time window between 1 and 365 days")
+            raise ValueError("a topic profile must set a time window between 1 and 365 days")
         return v
 
     @field_validator("sources")
@@ -89,7 +89,7 @@ class Profile(Record):
         if bad:
             raise ValueError(f"unknown sources: {', '.join(bad)}. Allowed: {', '.join(ALL_SOURCES)}")
         if not v:
-            raise ValueError("a profile must use at least one source")
+            raise ValueError("a topic profile must use at least one source")
         return list(dict.fromkeys(v))
 
     @field_validator("feeds")

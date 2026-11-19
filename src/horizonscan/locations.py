@@ -141,7 +141,7 @@ def migrate_legacy(project_root: Path, data: Path, profiles: Path) -> dict[str, 
                 shutil.copy2(path, profiles / path.name)
                 result["profiles"] += 1
             (old_profiles / MOVED_NOTE).write_text(
-                f"HorizonScan now keeps your profiles in:\n  {profiles}\n"
+                f"HorizonScan now keeps your topic profiles in:\n  {profiles}\n"
                 f"The YAML files here (other than {EXAMPLE_PROFILE}) are old copies; you can delete them.\n",
                 encoding="utf-8")
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
