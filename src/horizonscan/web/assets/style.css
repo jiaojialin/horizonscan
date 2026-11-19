@@ -65,6 +65,9 @@ h3 { font-size: .9rem; font-weight: 600; margin: 18px 0 8px; }
 .grow { flex: 1; min-width: 200px; }
 .muted { color: var(--muted); }
 .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+/* The part of a held-back chunk that tripped the check, on the Review page. */
+mark.held-flag { background: color-mix(in srgb, var(--warn) 28%, transparent); color: inherit;
+  outline: 1px solid var(--warn); border-radius: 3px; padding: 0 2px; }
 
 table.t { border-collapse: collapse; width: 100%; font-size: .85rem; }
 table.t th, table.t td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }

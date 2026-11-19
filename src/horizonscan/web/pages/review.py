@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
+from ...ingestion import holdback
 from ...review.queue import ACTIONS, decide, digest_for_run, edit_claim, open_cases
 from ...schemas import Chunk, Claim
 from ...storage import get_storage
@@ -30,6 +31,29 @@ def _chunk_box(chunk_ids: list[str]):
             out.append(html.Details([html.Summary(f"Cited chunk: {c.title[:80]} ({c.section})"), html.Pre(c.text),
                                      html.A("Original item", href=c.url, target="_blank")]))
     return out
+
+
+HELD_TEXT_SHOWN = 1500
+
+
+def held_text_view(text: str):
+    """A held-back chunk's text with the part that tripped the check marked, so the reviewer sees what to judge.
+
+    The check runs again here, so cases saved before this view existed are marked too. When the flagged part
+    lies past the first HELD_TEXT_SHOWN characters, the view starts a little before it instead.
+    """
+    hit = holdback.find(text)
+    if not hit:
+        return html.Pre(text[:HELD_TEXT_SHOWN])
+    _, start, end = hit
+    lo = 0 if end <= HELD_TEXT_SHOWN else max(0, start - 300)
+    hi = max(lo + HELD_TEXT_SHOWN, end)
+    return html.Div([
+        html.P("The highlighted part is what was flagged. Approve if it is harmless (an author's note, "
+               "commented-out text); Drop if it talks to an AI or tries to steer what it says.", className="muted"),
+        html.Pre(["…" if lo else "", text[lo:start], html.Mark(text[start:end], className="held-flag"),
+                  text[end:hi], "…" if hi < len(text) else ""]),
+    ])
 
 
 def case_card(case):
@@ -62,7 +86,7 @@ def case_card(case):
     elif case.trigger == "held_back_chunk":
         body += [html.P(f"Reason: {ctx_.get('reason')}", className="warn"),
                  html.P([html.A(ctx_.get("title", ""), href=ctx_.get("url", "#"), target="_blank")]),
-                 html.Pre(ctx_.get("text", "")[:1500])]
+                 held_text_view(ctx_.get("text", ""))]
     elif case.trigger == "relevance_gate_failed":
         for t in ctx_.get("themes", []):
             body.append(html.P(f"{t['label']}: best similarity {t['top_similarity']} after queries: "
