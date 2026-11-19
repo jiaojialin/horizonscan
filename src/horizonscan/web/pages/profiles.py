@@ -557,6 +557,8 @@ def layout(_search: str = ""):
         dcc.Store(id="chat-store", data={"messages": [], "calls": 0, "draft": ""}),
         dcc.Store(id="step", data=None),
         dcc.Store(id="tick", data=0),
+        dcc.Store(id="run-started", data=None),  # set when Run now or Resume starts a run; tells open Runs tabs
+        dcc.Store(id="run-started-sink"),
         html.H1("Profiles"),
         html.P("A profile says what to watch. HorizonScan's planner turns it into a search plan; you check, edit and "
                "approve the plan once, then schedule it or run it.", className="lede"),
@@ -868,33 +870,35 @@ def register(app):
 
     @app.callback(Output("action-result", "children"), Output("tick", "data", allow_duplicate=True),
                   Output("profile-table", "children", allow_duplicate=True),
+                  Output("run-started", "data", allow_duplicate=True),
                   Input("toggle-schedule", "n_clicks"), Input("run-now", "n_clicks"),
                   State("pick-profile", "value"), State("tick", "data"), prevent_initial_call=True)
     def run_actions(_t, _r, pid, tick):
         trig = ctx.triggered_id
         if not pid:
-            return html.Span("Pick a profile first.", className="warn"), no_update, no_update
+            return html.Span("Pick a profile first.", className="warn"), no_update, no_update, no_update
         try:
             p = load_profile(pid)
             if plan_status(p) != "approved":
-                return html.Span("Approve the plan first (step 2).", className="warn"), no_update, no_update
+                return html.Span("Approve the plan first (step 2).", className="warn"), no_update, no_update, no_update
+            started = no_update
             if trig == "toggle-schedule":
                 p = set_schedule(pid, not p.schedule_on)
                 msg = html.Span(f"Schedule turned {'on' if p.schedule_on else 'off'}.", className="ok")
             else:
                 if missing_required_keys():
-                    return html.Span(f"Set these keys on the Setup page first: {', '.join(missing_required_keys())}.",
-                                     className="warn"), no_update, no_update
+                    return (html.Span(f"Set these keys on the Setup page first: {', '.join(missing_required_keys())}.",
+                                      className="warn"), no_update, no_update, no_update)
                 busy = active_run(pid)
-                start_run(pid)
+                started = start_run(pid).run_id
                 msg = html.Span(["Run started. ", dcc.Link("Watch it on the Runs page", href="/runs"),
                                  " (it waits for the current run to finish)." if busy else "."], className="ok")
-            return msg, tick + 1, profile_table()
+            return msg, tick + 1, profile_table(), started
         except (FileNotFoundError, ValueError) as exc:
-            return html.Span(str(exc), className="bad"), no_update, no_update
+            return html.Span(str(exc), className="bad"), no_update, no_update, no_update
 
     @app.callback(Output("action-result", "children", allow_duplicate=True),
-                  Output("tick", "data", allow_duplicate=True),
+                  Output("tick", "data", allow_duplicate=True), Output("run-started", "data", allow_duplicate=True),
                   Input({"type": "resume-last", "run": ALL}, "n_clicks"), State("tick", "data"),
                   prevent_initial_call=True)
     def resume_last(_clicks, tick):
@@ -902,13 +906,24 @@ def register(app):
 
         trig, clicks = ctx.triggered_id, ctx.triggered[0]["value"] if ctx.triggered else None
         if not clicks or not isinstance(trig, dict):
-            return no_update, no_update
+            return no_update, no_update, no_update
         try:
             run = resume_run(trig["run"])
         except CannotResume as exc:
-            return html.Span(str(exc), className="warn"), no_update
-        return html.Span([f"Resuming as run {run.run_id}; sources the failed run already searched are skipped. ",
-                          dcc.Link("Watch it on the Runs page", href="/runs"), "."], className="ok"), (tick or 0) + 1
+            return html.Span(str(exc), className="warn"), no_update, no_update
+        return (html.Span([f"Resuming as run {run.run_id}; sources the failed run already searched are skipped. ",
+                           dcc.Link("Watch it on the Runs page", href="/runs"), "."], className="ok"),
+                (tick or 0) + 1, run.run_id)
+
+    # Tell Runs tabs open in other windows that a run started, so they refresh at once and fast (runs.RUN_STARTED_JS).
+    app.clientside_callback(
+        """
+        function(runId) {
+            if (runId) { try { localStorage.setItem('horizonscan-run-started', runId + '@' + Date.now()); } catch (e) {} }
+            return window.dash_clientside.no_update;
+        }
+        """,
+        Output("run-started-sink", "data"), Input("run-started", "data"), prevent_initial_call=True)
 
     @app.callback(Output("pick-profile", "value", allow_duplicate=True), Output("chat-store", "data", allow_duplicate=True),
                   Output("chat-log", "children", allow_duplicate=True), Output("draft-yaml", "value", allow_duplicate=True),
