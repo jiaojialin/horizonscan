@@ -1,6 +1,7 @@
 """Load, validate and fingerprint topic profiles (one YAML file per topic)."""
 from __future__ import annotations
 
+import difflib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,10 +26,17 @@ def profile_check(text_or_data: str | dict) -> CheckResult:
     try:
         data = yaml.safe_load(text_or_data) if isinstance(text_or_data, str) else dict(text_or_data)
     except yaml.YAMLError as exc:
-        return CheckResult(False, None, [f"not valid YAML: {exc}"])
+        return CheckResult(False, None, [_yaml_error(exc)])
     if not isinstance(data, dict):
-        return CheckResult(False, None, ["a topic profile must be a YAML mapping"])
+        return CheckResult(False, None, ["a topic profile must be a YAML mapping of keys to values, "
+                                         "one per line, like 'name: My topic'"])
     errors = []
+    allowed = [k for k in Profile.model_fields if k != "fingerprint"]
+    for key in data:
+        if key != "fingerprint" and key not in allowed:
+            close = difflib.get_close_matches(str(key), allowed, n=1)
+            errors.append(f"{key}: unknown key" + (f" (did you mean '{close[0]}'?)" if close else "")
+                          + f". Allowed keys: {', '.join(allowed)}")
     if not data.get("scope"):
         errors.append("scope: a topic profile must name a scope")
     if data.get("window_days") in (None, ""):
@@ -38,6 +46,8 @@ def profile_check(text_or_data: str | dict) -> CheckResult:
         profile = Profile.model_validate(data)
     except ValidationError as exc:
         for err in exc.errors():
+            if err["type"] == "extra_forbidden":
+                continue  # reported above, with the allowed keys
             loc = ".".join(str(p) for p in err["loc"]) or "profile"
             msg = f"{loc}: {err['msg'].removeprefix('Value error, ')}"
             if msg not in errors:
@@ -46,6 +56,22 @@ def profile_check(text_or_data: str | dict) -> CheckResult:
     if errors:
         return CheckResult(False, None, errors)
     return CheckResult(True, profile, [])
+
+
+def _yaml_error(exc: yaml.YAMLError) -> str:
+    """A YAML syntax error as one line a person can act on: where it is and what is wrong."""
+    mark = getattr(exc, "problem_mark", None)
+    problem = getattr(exc, "problem", None) or str(exc).splitlines()[0]
+    where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+    tip = ""
+    if "mapping values are not allowed" in problem:
+        tip = (" (check the indentation: top-level keys start at the left edge; and put a value with a colon "
+               "in it, like 'Note: ...', in quotes)")
+    elif "\\t" in problem:  # PyYAML names a tab as '\t'
+        tip = " (use spaces, not tabs, to indent)"
+    elif "expected <block end>" in problem or "did not find expected" in problem:
+        tip = " (check the indentation, and that list items start with '- ')"
+    return f"not valid YAML{where}: {problem}{tip}"
 
 
 def to_yaml(profile: Profile) -> str:
