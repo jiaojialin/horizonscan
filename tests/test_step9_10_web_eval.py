@@ -300,13 +300,14 @@ def test_profile_workflow_follows_the_profile(fake_llm, no_parse, cfg, keys):
     cfg["retrieval"]["relevance_gate"] = 0.05
     Pipeline(worker=Worker(clients=clients(), use_docling=False), branches_factory=LocalBranches,
              notify=False).run(p)
-    assert workflow_state(p.id)[0] == ["done"] * 4
+    states, notes = workflow_state(p.id)
+    assert states == ["done"] * 4 and notes[3] == "1 summary: 1 ok"
 
     make_profile(schedule_on=True, include=["multi-agent", "agent memory"])  # a changed profile needs a new plan
     states, notes = workflow_state(p.id)
     assert states[1] == "current" and "changed" in notes[1]
     view = str(workflow_view(p.id))
-    assert "Plan" in view and "Digest" in view and "→" in view and "wf-step current open" in view
+    assert "Plan" in view and "Summary" in view and "→" in view and "wf-step current open" in view
 
 
 def test_user_can_edit_the_plan_before_approving(fake_llm, keys):

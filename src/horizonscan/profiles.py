@@ -1,6 +1,7 @@
 """Load, validate and fingerprint topic profiles (one YAML file per topic)."""
 from __future__ import annotations
 
+import difflib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,10 +26,17 @@ def profile_check(text_or_data: str | dict) -> CheckResult:
     try:
         data = yaml.safe_load(text_or_data) if isinstance(text_or_data, str) else dict(text_or_data)
     except yaml.YAMLError as exc:
-        return CheckResult(False, None, [f"not valid YAML: {exc}"])
+        return CheckResult(False, None, [_yaml_error(exc)])
     if not isinstance(data, dict):
-        return CheckResult(False, None, ["a topic profile must be a YAML mapping"])
+        return CheckResult(False, None, ["a topic profile must be a YAML mapping of keys to values, "
+                                         "one per line, like 'name: My topic'"])
     errors = []
+    allowed = [k for k in Profile.model_fields if k != "fingerprint"]
+    for key in data:
+        if key != "fingerprint" and key not in allowed:
+            close = difflib.get_close_matches(str(key), allowed, n=1)
+            errors.append(f"{key}: unknown key" + (f" (did you mean '{close[0]}'?)" if close else "")
+                          + f". Allowed keys: {', '.join(allowed)}")
     if not data.get("scope"):
         errors.append("scope: a topic profile must name a scope")
     if data.get("window_days") in (None, ""):
@@ -38,6 +46,8 @@ def profile_check(text_or_data: str | dict) -> CheckResult:
         profile = Profile.model_validate(data)
     except ValidationError as exc:
         for err in exc.errors():
+            if err["type"] == "extra_forbidden":
+                continue  # reported above, with the allowed keys
             loc = ".".join(str(p) for p in err["loc"]) or "profile"
             msg = f"{loc}: {err['msg'].removeprefix('Value error, ')}"
             if msg not in errors:
@@ -46,6 +56,22 @@ def profile_check(text_or_data: str | dict) -> CheckResult:
     if errors:
         return CheckResult(False, None, errors)
     return CheckResult(True, profile, [])
+
+
+def _yaml_error(exc: yaml.YAMLError) -> str:
+    """A YAML syntax error as one line a person can act on: where it is and what is wrong."""
+    mark = getattr(exc, "problem_mark", None)
+    problem = getattr(exc, "problem", None) or str(exc).splitlines()[0]
+    where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+    tip = ""
+    if "mapping values are not allowed" in problem:
+        tip = (" (check the indentation: top-level keys start at the left edge; and put a value with a colon "
+               "in it, like 'Note: ...', in quotes)")
+    elif "\\t" in problem:  # PyYAML names a tab as '\t'
+        tip = " (use spaces, not tabs, to indent)"
+    elif "expected <block end>" in problem or "did not find expected" in problem:
+        tip = " (check the indentation, and that list items start with '- ')"
+    return f"not valid YAML{where}: {problem}{tip}"
 
 
 def to_yaml(profile: Profile) -> str:
@@ -113,6 +139,46 @@ def set_schedule(profile_id: str, on: bool, directory: Path | None = None) -> Pr
     profile.schedule_on = on
     save_profile(profile, overwrite=True, directory=directory)
     return profile
+
+
+def clone_id(profile_id: str, directory: Path | None = None) -> str:
+    """A free id for a copy: <id>-copy, then <id>-copy-2, -copy-3, ... (kept within the 63-character limit)."""
+    for n in range(1, 1000):
+        tail = "-copy" if n == 1 else f"-copy-{n}"
+        candidate = profile_id[:63 - len(tail)].rstrip("-") + tail
+        if not profile_path(candidate, directory).exists():
+            return candidate
+    raise ValueError(f"no free id for a copy of {profile_id}")
+
+
+def clone_profile(profile_id: str, storage=None, directory: Path | None = None):
+    """Copy a topic profile and its current plan; runs, summaries and ratings stay with the original.
+
+    The copy gets a new id (clone_id) and "(copy)" after its name, and its schedule starts off. The plan is
+    copied only when it still matches the profile (approved, or waiting for approval); the copy waits for your
+    approval, since approving is a decision about the new profile. Returns (profile, plan or None).
+    """
+    from .retrieval.search_plan import approved_plan, latest_plan
+    from .schemas import SearchPlan, new_id, now
+    from .storage import get_storage
+
+    st = storage or get_storage()
+    src = load_profile(profile_id, directory)
+    data = src.model_dump(mode="json", exclude={"fingerprint"})
+    data.update(id=clone_id(src.id, directory), name=f"{src.name} (copy)", schedule_on=False)
+    copy = Profile.model_validate(data)
+    save_profile(copy, directory=directory)
+    plan = approved_plan(src, st)
+    if plan is None:
+        latest = latest_plan(src.id, st)
+        plan = latest if latest and latest.status == "draft" and latest.fingerprint == src.fingerprint else None
+    if plan is None:
+        return copy, None
+    cloned = SearchPlan.model_validate({
+        **plan.model_dump(mode="json"), "plan_id": new_id("plan"), "profile_id": copy.id,
+        "fingerprint": copy.fingerprint, "status": "draft", "created_at": now().isoformat(), "approved_at": None})
+    st.put(cloned)
+    return copy, cloned
 
 
 def delete_profile(profile_id: str, storage=None, directory: Path | None = None) -> dict[str, int]:
