@@ -273,3 +273,22 @@ html body .dash-checklist label, html body .dash-radioitems label, html body lab
 .flow-item.done .flow-item-mark { color: var(--ok); }
 .flow-item.failed .flow-item-mark, .flow-item.failed .flow-item-name { color: var(--bad); }
 .flow-item.reused .flow-item-mark { color: var(--accent); }
+
+/* First-run setup: two required keys, one step at a time */
+.wz { max-width: 640px; margin: 24px auto 0; }
+.wz-steps { display: flex; flex-direction: column; gap: 10px; }
+.wz-step { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: 14px 16px; }
+.wz-step.current { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.wz-step:not(.current):not(.done) { opacity: .6; }
+.wz-head { display: flex; gap: 12px; align-items: flex-start; }
+.wz-num { width: 24px; height: 24px; flex: none; border-radius: 50%; display: inline-flex; align-items: center;
+  justify-content: center; font-size: .75rem; font-weight: 600; border: 1px solid var(--line-strong); color: var(--muted); }
+.wz-step.current .wz-num { border-color: var(--accent); color: var(--accent); }
+.wz-step.done .wz-num { background: var(--ok); border-color: var(--ok); color: var(--panel); }
+.wz-title { font-weight: 600; }
+.wz-sub { font-size: .8rem; color: var(--muted); }
+.wz-step.done .wz-sub { color: var(--ok); }
+.wz-body { margin: 12px 0 0 36px; }
+.wz-body p { margin: 0 0 10px; font-size: .85rem; }
+.wz-msg { margin-top: 8px; font-size: .85rem; min-height: 1em; }
+.wz-done { margin-top: 6px; }

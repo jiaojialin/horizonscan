@@ -15,7 +15,7 @@ from flask import abort, send_file
 from ..config import load_env
 from ..schemas import Digest, Run
 from ..storage import get_storage
-from .pages import digests, evaluation, profiles, review, runs, setup
+from .pages import digests, evaluation, profiles, review, runs, setup, welcome
 
 # numpy is imported here, once, before the server starts its request threads. Otherwise the first import can
 # happen lazily in one thread (a dry run, an embedding) while plotly, drawing a chart in another request, finds the
@@ -47,8 +47,11 @@ def create_app(start_scheduler: bool = True) -> dash.Dash:
                   Input("url", "search"))
     def route(path, search):
         path = ALIASES.get(path or "/", path or "/")
+        brand = html.Div(className="brand", children=["HorizonScan", html.Small("research horizon scanning")])
+        if welcome.needed():  # first run (or a required key was removed): the setup flow replaces every page
+            return [brand], welcome.layout()
         link = lambda href, name: dcc.Link(name, href=href, className="active" if path == href else "")  # noqa: E731
-        links = [html.Div(className="brand", children=["HorizonScan", html.Small("research horizon scanning")])]
+        links = [brand]
         links += [link(href, name) for href, name, _ in PAGES[:-1]]
         links += [html.Div(className="nav-bottom", children=[link(PAGES[-1][0], PAGES[-1][1])])]
         for href, _, mod in PAGES:
@@ -58,6 +61,7 @@ def create_app(start_scheduler: bool = True) -> dash.Dash:
 
     for _, _, mod in PAGES:
         mod.register(app)
+    welcome.register(app)
 
     server = app.server
 

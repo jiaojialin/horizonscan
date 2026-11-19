@@ -67,7 +67,7 @@ The full design, its evolution across the course modules and every fixed paramet
    The first start makes a virtual environment, installs everything (several GB, mostly PyTorch for Docling;
    it takes several minutes), turns on the secret-scan hook in a git clone, and opens the web app at
    <http://127.0.0.1:8050>.
-4. On the **Settings** page (bottom of the sidebar), paste your keys and click **Save**:
+4. The first time, HorizonScan opens a short setup that asks for the two required keys (Anthropic and Gemini), checks each one with the provider, and saves it; every page shows this setup until both are set. Optional keys and email go on the **Settings** page (bottom of the sidebar): paste a key and click **Save**:
 
    | Key | Used for | Needed |
    |---|---|---|

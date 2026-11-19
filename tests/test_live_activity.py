@@ -130,6 +130,7 @@ def test_every_callback_output_is_in_a_page_layout(keys):
     walk(app.layout)
     for _, _, mod in webapp.PAGES:
         walk(mod.layout(""))
+    walk(webapp.welcome.layout(""))  # the first-run setup page (its Continue button shows once both keys are set)
     missing = []
     for cb in app._callback_list:
         for part in cb["output"].strip(".").split("..."):
