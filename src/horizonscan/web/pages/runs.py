@@ -154,6 +154,24 @@ function(n) {
 """
 
 
+# A run started from Run now or Resume on the Profiles page, maybe in another window, writes localStorage
+# 'horizonscan-run-started'. An idle Runs tab checks it on every 250 ms tick (in the browser, no request) and, when it
+# changes, refreshes at once and switches to the fast rate; the next server refresh keeps it fast while the run lasts.
+RUN_STARTED_JS = """
+function(n, fast, polls) {
+    const nu = window.dash_clientside.no_update;
+    let v = null;
+    try { v = localStorage.getItem('horizonscan-run-started'); } catch (e) { return [nu, nu]; }
+    const el = document.getElementById('runs-poll-fast');
+    if (!el) { return [nu, nu]; }
+    if (el._seen === undefined) { el._seen = v; return [nu, nu]; }  // what was there when this page opened
+    if (v === el._seen) { return [nu, nu]; }
+    el._seen = v;
+    return [fast, (polls || 0) + 1];
+}
+"""
+
+
 ITEM_MARK = {"waiting": "·", "running": "●", "done": "✓", "failed": "✗", "skipped": "–", "reused": "↺",
              "stopped": "■"}
 ITEM_HELP = {"waiting": "not searched yet", "running": "being searched now", "done": "searched",
@@ -431,6 +449,8 @@ def layout(_search: str = ""):
     return html.Div([
         dcc.Interval(id="runs-poll", interval=poll_ms(_busy())),
         dcc.Interval(id="runs-tick", interval=250), dcc.Store(id="runs-tick-sink"),
+        html.Div(id="runs-poll-fast", style={"display": "none"}),  # remembers the signal seen when the page opened
+        dcc.Store(id="runs-fast-ms", data=poll_ms(True)),
         html.H1("Runs"),
         html.P("Runs take minutes, because HorizonScan trades speed for accuracy. This page refreshes every few "
                "seconds; you can close it and come back.", className="lede"),
@@ -442,6 +462,10 @@ def layout(_search: str = ""):
 
 def register(app):
     app.clientside_callback(TICK_JS, Output("runs-tick-sink", "data"), Input("runs-tick", "n_intervals"))
+    app.clientside_callback(RUN_STARTED_JS, Output("runs-poll", "interval", allow_duplicate=True),
+                            Output("runs-poll", "n_intervals", allow_duplicate=True),
+                            Input("runs-tick", "n_intervals"), State("runs-fast-ms", "data"),
+                            State("runs-poll", "n_intervals"), prevent_initial_call=True)
 
     @app.callback(Output("runs-live", "children"), Output("runs-history", "children"), Output("runs-poll", "interval"),
                   Input("runs-poll", "n_intervals"), prevent_initial_call=True)
