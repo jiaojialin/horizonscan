@@ -630,9 +630,7 @@ def layout(_search: str = ""):
                                 title="Search the sources that failed, changed or were not checked yet, with this "
                                       "plan as shown; earlier ok results are reused. Nothing real changes."),
                     html.Button("Dry run all", id="dry-run-all", className="btn",
-                                title="Search every source again, ignoring earlier dry run results"),
-                    html.Button("Approve plan", id="approve-plan", className="btn primary"),
-                    html.Button("Discard edits", id="discard-edits", className="btn")]),
+                                title="Search every source again, ignoring earlier dry run results")]),
                 dcc.Interval(id="dry-tick", interval=1000, disabled=True),
                 dcc.Store(id="dry-pending", data=None),  # {"all": bool} while the confirmation is shown
                 html.Div(id="dry-confirm", className="confirm", style={"display": "none"}, children=[
@@ -645,6 +643,10 @@ def layout(_search: str = ""):
                                 title="Show the latest progress now (it also updates by itself every second)")]),
                 html.Div(id="dry-view"),
                 html.Div(id="plan-view", style={"marginTop": "10px"}),
+                # At the bottom, after the plan has been read (and maybe dry run); neither is the default action.
+                html.Div(className="row step-actions", children=[
+                    html.Button("Approve plan", id="approve-plan", className="btn"),
+                    html.Button("Discard edits", id="discard-edits", className="btn")]),
             ]),
             panel(2, [
                 html.H2("Step 3 · Schedule or run", className="panel-title"),
