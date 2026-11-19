@@ -125,18 +125,19 @@ class Worker:
                 and len(papers) < int(get_config().ingestion["sparse_threshold"]) * 3:
             # Hops depend only on the seed papers: a saved result counts when the seeds are exactly the same.
             act.line(f"Following citations from {len(papers)} papers (Semantic Scholar)")
-            act.item("citation hops", activity.RUNNING)
             seeds = seeds_signature(papers)
             saved = checkpoint.items_for(HOPS, plan, sig=seeds) if checkpoint else None
             if saved is not None:
                 hops, _, origin = saved
                 result.reused_sources[HOPS] = origin
+                act.item("citation hops", activity.REUSED, f"{len(hops)} items, saved earlier")
             else:
+                act.item("citation hops", activity.RUNNING)
                 hops = citation_hops(papers, ctx, s2)
                 if checkpoint:
                     checkpoint.save_source(HOPS, plan, hops, sig=seeds)
+                act.item("citation hops", activity.DONE, f"{len(hops)} items")
             result.item_counts["citation_hops"] = len(hops)
-            act.item("citation hops", activity.DONE, f"{len(hops)} items")
             trace(run.run_id, "citation_hops", "worker", detail=f"{len(hops)} items from citation hops")
             items.extend(hops)
         return items

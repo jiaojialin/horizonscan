@@ -154,10 +154,12 @@ function(n) {
 """
 
 
-ITEM_MARK = {"waiting": "·", "running": "●", "done": "✓", "failed": "✗", "skipped": "–", "reused": "↺"}
+ITEM_MARK = {"waiting": "·", "running": "●", "done": "✓", "failed": "✗", "skipped": "–", "reused": "↺",
+             "stopped": "■"}
 ITEM_HELP = {"waiting": "not searched yet", "running": "being searched now", "done": "searched",
              "failed": "the search failed", "skipped": "skipped: its key is not set",
-             "reused": "read from the failed run's saved results, not searched again"}
+             "reused": "read from the failed run's saved results, not searched again",
+             "stopped": "was being searched when the run stopped"}
 
 
 def harvest_items(run: Run, act: dict | None) -> dict[str, dict]:
@@ -172,12 +174,14 @@ def harvest_items(run: Run, act: dict | None) -> dict[str, dict]:
     return out
 
 
-def _items_view(entries: dict[str, dict]):
+def _items_view(entries: dict[str, dict], live: bool = True):
     """One short line per source: mark, name, and the item count or a live timer; the full note on hover."""
     rows = []
     for name, e in entries.items():
         state, note = e.get("state", "waiting"), e.get("note") or ""
-        if state == "running":
+        if state == "running" and not live:  # the run stopped while this source was being searched
+            state, tail = "stopped", [html.Span(" stopped", className="flow-item-count")]
+        elif state == "running":
             tail = [" ", live_secs(activity.seconds_since(e.get("since")))]
         elif state in ("done", "reused") and note.split(" ")[0].isdigit():
             tail = [html.Span(f" {note.split(' ')[0]}", className="flow-item-count")]
@@ -229,7 +233,8 @@ def flow_view(run: Run, storage=None):
             html.Div([STATE_TEXT[n["state"]], *timing, f" · {' · '.join(stats)}" if stats else ""],
                      className="flow-state"),
             _live_line(act, n["stage"], n["state"]),
-            _items_view(harvest_items(run, act)) if n["stage"] == "harvest" and n["state"] != "waiting" else None,
+            _items_view(harvest_items(run, act), live=n["state"] == "current")
+            if n["stage"] == "harvest" and n["state"] != "waiting" else None,
             html.Div(n["note"], className="flow-note") if n["note"] else None,
         ]))
     return html.Div([
@@ -420,7 +425,7 @@ def layout(_search: str = ""):
         html.H1("Runs"),
         html.P("Runs take minutes, because HorizonScan trades speed for accuracy. This page refreshes every few "
                "seconds; you can close it and come back.", className="lede"),
-        html.H2("Running now"), html.Div(id="runs-live", children=live_view()),
+        html.H2("Running now"), html.Div(id="runs-msg"), html.Div(id="runs-live", children=live_view()),
         html.H2("Metrics"), html.Div(id="runs-charts", children=charts_view()),
         html.H2("Past runs"), html.Div(className="card", id="runs-history", children=history_view()),
     ])
