@@ -201,6 +201,10 @@ html body .dash-checklist label, html body .dash-radioitems label, html body lab
 .dry td { vertical-align: top; }
 .confirm { margin-top: 12px; border: 1px solid var(--accent); border-radius: var(--radius); padding: 14px 16px; background: var(--accent-soft); }
 .confirm ul { margin: 6px 0 0 18px; padding: 0; }
+.confirm.danger { border-color: var(--bad); background: transparent; }
+.btn.danger:hover { border-color: var(--bad); }
+.cadence-days { display: inline-flex; flex-wrap: nowrap; gap: 8px; align-items: center; color: var(--muted); }
+html body .cadence-days > *, html body .cadence-days input.days { width: 72px; flex: 0 0 auto; }
 
 /* Runs: the run as a flow of stages */
 .flow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 16px; }
@@ -293,7 +297,7 @@ html body .dash-checklist label, html body .dash-radioitems label, html body lab
 .wz-msg { margin-top: 8px; font-size: .85rem; min-height: 1em; }
 .wz-done { margin-top: 6px; }
 
-/* A small segmented choice from RadioItems (className="seg-radio"), e.g. Daily | Weekly */
+/* A small segmented choice from RadioItems (className="seg-radio"), e.g. Daily | Weekly | Custom */
 html body .seg-radio { display: inline-flex; gap: 2px; padding: 3px; background: var(--chip); border: 1px solid var(--line);
   border-radius: 8px; }
 html body .seg-radio label { display: inline-flex; align-items: center; margin: 0; padding: 4px 12px; border-radius: 6px;

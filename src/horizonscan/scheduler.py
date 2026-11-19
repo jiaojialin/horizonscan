@@ -20,8 +20,6 @@ from .storage import Storage, get_storage
 
 log = logging.getLogger("horizonscan.scheduler")
 
-CADENCE = {"daily": timedelta(days=1), "weekly": timedelta(days=7)}
-
 
 def next_due(profile: Profile, storage: Storage) -> datetime | None:
     """When the profile is next due. None means it has never run, so it is due now."""
@@ -29,7 +27,7 @@ def next_due(profile: Profile, storage: Storage) -> datetime | None:
     if not runs:
         return None
     last = max(r.started_at for r in runs)
-    return last + CADENCE[profile.cadence.value]
+    return last + timedelta(days=profile.interval_days)
 
 
 def due_profiles(storage: Storage | None = None, now: datetime | None = None) -> list[Profile]:

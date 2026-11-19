@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from .config import ALL_SOURCES
 
@@ -45,6 +45,10 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 class Cadence(str, Enum):
     daily = "daily"
     weekly = "weekly"
+    custom = "custom"  # every cadence_days days
+
+
+MAX_CADENCE_DAYS = 365
 
 
 class Profile(Record):
@@ -57,6 +61,7 @@ class Profile(Record):
     feeds: list[str] = Field(default_factory=list)
     window_days: int = 30
     cadence: Cadence = Cadence.weekly
+    cadence_days: int | None = Field(default=None, validate_default=True)  # only with cadence: custom
     notify: str | None = None
     schedule_on: bool = True
     fingerprint: str = ""
@@ -81,6 +86,26 @@ class Profile(Record):
         if v is None or v < 1 or v > 365:
             raise ValueError("a topic profile must set a time window between 1 and 365 days")
         return v
+
+    @field_validator("cadence_days")
+    @classmethod
+    def _cadence_days(cls, v: int | None, info: ValidationInfo) -> int | None:
+        if info.data.get("cadence") != Cadence.custom:
+            return None  # daily and weekly have a fixed interval
+        if v is None or not 1 <= v <= MAX_CADENCE_DAYS:
+            raise ValueError(f"with cadence custom, set cadence_days: the days between runs (1 to {MAX_CADENCE_DAYS})")
+        return v
+
+    @property
+    def interval_days(self) -> int:
+        """Days between scheduled runs."""
+        return {Cadence.daily: 1, Cadence.weekly: 7}.get(self.cadence, self.cadence_days or 7)
+
+    @property
+    def cadence_label(self) -> str:
+        if self.cadence != Cadence.custom:
+            return self.cadence.value
+        return "daily" if self.interval_days == 1 else f"every {self.interval_days} days"
 
     @field_validator("sources")
     @classmethod
@@ -110,7 +135,7 @@ class Profile(Record):
     def compute_fingerprint(self) -> str:
         """Hash of every field that changes what a run fetches."""
         payload = self.model_dump(
-            mode="json", exclude={"fingerprint", "schedule_on", "notify", "cadence", "name"}
+            mode="json", exclude={"fingerprint", "schedule_on", "notify", "cadence", "cadence_days", "name"}
         )
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 

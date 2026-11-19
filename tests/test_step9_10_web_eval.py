@@ -431,8 +431,8 @@ def test_cadence_can_be_changed_in_step_3_and_keeps_the_plan(keys):
     approve(p)
     assert plan_status(load_profile(p.id)) == "approved" and load_profile(p.id).cadence.value == "weekly"
     assert "cadence-pick" in str(page.schedule_view(load_profile(p.id), "approved"))
-    msg, tick = page.cadence_picked(p.id, "daily", 3)
+    msg, tick = page.cadence_picked(p.id, "daily", None, 3)
     assert "daily" in str(msg) and tick == 4
     after = load_profile(p.id)
     assert after.cadence.value == "daily" and plan_status(after) == "approved"  # the plan stays approved
-    assert page.cadence_picked(p.id, "daily", 4) == (page.no_update, page.no_update)  # redraw with same value: no-op
+    assert page.cadence_picked(p.id, "daily", None, 4) == (page.no_update, page.no_update)  # redraw with same value: no-op
