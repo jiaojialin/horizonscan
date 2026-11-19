@@ -91,6 +91,16 @@ class Storage:
     def delete(self, cls: type[Record], key: str) -> None:
         self.conn.execute(f"DELETE FROM {cls.__name__} WHERE {cls.pk()} = ?", [key])
 
+    def delete_where(self, cls: type[Record], **where: Any) -> int:
+        """Delete the records matching every condition (a list means any of its values); returns how many."""
+        if not where:
+            raise ValueError("delete_where needs at least one condition")
+        clauses, params = self._where(cls, where)
+        if clauses is None:
+            return 0
+        cur = self.conn.execute(f"DELETE FROM {cls.__name__} WHERE " + " AND ".join(clauses), params)
+        return cur.rowcount
+
     # ------------------------------------------------------------ reads
 
     def get(self, cls: type[T], key: str) -> T | None:
@@ -103,19 +113,9 @@ class Storage:
         self, cls: type[T], order_by: str | None = None, desc: bool = False, limit: int | None = None, **where: Any
     ) -> list[T]:
         allowed = set(INDEXED) | {cls.pk()}
-        clauses, params = [], []
-        for k, v in where.items():
-            if k not in allowed:
-                raise ValueError(f"{cls.__name__}.{k} is not an indexed column")
-            if isinstance(v, (list, tuple, set)):
-                v = list(v)
-                if not v:
-                    return []
-                clauses.append(f"{k} IN ({', '.join('?' * len(v))})")
-                params.extend(_col(x) for x in v)
-            else:
-                clauses.append(f"{k} = ?")
-                params.append(_col(v))
+        clauses, params = self._where(cls, where)
+        if clauses is None:
+            return []
         sql = f"SELECT data FROM {cls.__name__}"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
@@ -126,6 +126,25 @@ class Storage:
         if limit:
             sql += f" LIMIT {int(limit)}"
         return [cls.model_validate_json(r["data"]) for r in self.conn.execute(sql, params)]
+
+    @staticmethod
+    def _where(cls: type[Record], where: dict[str, Any]) -> tuple[list[str] | None, list[Any]]:
+        """SQL conditions for find/delete_where. (None, []) when a list condition is empty, so nothing matches."""
+        allowed = set(INDEXED) | {cls.pk()}
+        clauses, params = [], []
+        for k, v in where.items():
+            if k not in allowed:
+                raise ValueError(f"{cls.__name__}.{k} is not an indexed column")
+            if isinstance(v, (list, tuple, set)):
+                v = list(v)
+                if not v:
+                    return None, []
+                clauses.append(f"{k} IN ({', '.join('?' * len(v))})")
+                params.extend(_col(x) for x in v)
+            else:
+                clauses.append(f"{k} = ?")
+                params.append(_col(v))
+        return clauses, params
 
     def all(self, cls: type[T]) -> list[T]:
         return self.find(cls)

@@ -11,5 +11,5 @@ sources: [arxiv, semantic_scholar, github, openreview, huggingface,
           hackernews, youtube, rss, arena, artificial_analysis, anthropic]
 feeds: []                    # extra RSS feed URLs, added to the defaults
 window_days: 30              # first run only
-cadence: weekly              # daily or weekly
+cadence: weekly              # daily, weekly, or custom with cadence_days: N (every N days)
 notify: me@example.com

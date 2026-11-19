@@ -15,7 +15,7 @@ from ...retrieval.search_plan import (ALLOWED_QUALIFIERS, apply_edits, decide, e
                                       latest_plan, make_plan, parse_qualifiers, plan_status, split_list)
 from ...runner import active_run, start_run
 from ...scheduler import next_due
-from ...schemas import Digest, Run
+from ...schemas import MAX_CADENCE_DAYS, Digest, Run
 from ...storage import get_storage
 
 STATUS_CLASS = {"approved": "ok", "needs approval": "warn", "changed since approval": "warn", "no plan": "muted",
@@ -29,6 +29,11 @@ ORIGIN = {
                 "warn"),
     "edited": ("Edited by you.", "ok"),
 }
+
+
+CADENCE_OPTIONS = [{"label": "Daily", "value": "daily"}, {"label": "Weekly", "value": "weekly"},
+                   {"label": "Custom", "value": "custom"}]
+DEFAULT_CUSTOM_DAYS = 3  # what the every-N-days box shows before a custom cadence is saved
 
 
 def _fmt(dt: datetime | None) -> str:
@@ -47,7 +52,7 @@ def profile_table():
         rows.append(html.Tr(id={"type": "profile-row", "id": p.id}, n_clicks=0, className="pick-row",
                             title="Click to work on this topic profile below", children=[
             html.Td([html.B(p.name), html.Div(p.id, className="muted")]),
-            html.Td(p.cadence.value), html.Td("on" if p.schedule_on else "off"),
+            html.Td(p.cadence_label), html.Td("on" if p.schedule_on else "off"),
             html.Td(ps, className=STATUS_CLASS.get(ps, "")),
             html.Td([_fmt(last.started_at) if last else "never",
                      html.Span(f" · {last.status}", className=f"status-{last.status}") if last else None]),
@@ -104,8 +109,10 @@ def form_fields():
         html.Label("extra feed URLs (one per line)"), dcc.Textarea(id="f-feeds", style={"height": "50px"}),
         html.Div(className="row", children=[
             html.Div(className="grow", children=[html.Label("first-run window (days)"), dcc.Input(id="f-window", type="number", value=30)]),
-            html.Div(className="grow", children=[html.Label("cadence"), dcc.Dropdown(id="f-cadence", options=["daily", "weekly"],
-                                                                                     value="weekly", clearable=False)]),
+            html.Div(className="grow", children=[html.Label("cadence"), dcc.Dropdown(
+                id="f-cadence", options=CADENCE_OPTIONS, value="weekly", clearable=False)]),
+            html.Div(className="grow", children=[html.Label("custom: every N days"), dcc.Input(
+                id="f-cadence-days", type="number", min=1, max=MAX_CADENCE_DAYS, step=1, placeholder="e.g. 3")]),
             html.Div(className="grow", children=[html.Label("notify (email)"), dcc.Input(id="f-notify", type="email")])]),
         html.Button("Use form as draft", id="form-to-draft", className="btn", style={"marginTop": "10px"}),
     ])
@@ -424,32 +431,90 @@ def schedule_view(p, ps: str):
         html.Div(className="row", children=[
             html.Span("Runs", className="muted"),
             dcc.RadioItems(id="cadence-pick", className="seg-radio", inline=True, value=p.cadence.value,
-                           options=[{"label": "Daily", "value": "daily"}, {"label": "Weekly", "value": "weekly"}])]),
+                           options=CADENCE_OPTIONS),
+            html.Span(className="cadence-days", style={} if p.cadence.value == "custom" else {"display": "none"},
+                      children=["every", dcc.Input(id="cadence-days", type="number", min=1, max=MAX_CADENCE_DAYS,
+                                                   step=1, debounce=True, value=p.cadence_days or DEFAULT_CUSTOM_DAYS,
+                                                   className="days"), "days"])]),
         html.P(["Schedule: ", html.B("on" if p.schedule_on else "off", className="ok" if p.schedule_on else "muted"),
-                f" · {p.cadence.value}" + (f" · next run {_fmt(nxt) if nxt else 'now'}" if p.schedule_on else "")]),
+                f" · {p.cadence_label}" + (f" · next run {_fmt(nxt) if nxt else 'now'}" if p.schedule_on else "")]),
         html.P(["Last run: ", _fmt(runs[-1].started_at) + f" ({runs[-1].status})" if runs else "never",
                 " · ", dcc.Link("all runs", href="/runs")]),
         html.P(f"A run is {busy.status} now." if busy else "", className="warn") if busy else None,
         resume_offer(runs[-1] if runs else None, busy, st),
-        html.P("With the schedule on, HorizonScan runs this topic profile daily or weekly, as picked above, while the "
-               "app is open; changing it keeps the approved plan. Run now starts one run straight away; it waits if a "
+        html.P("With the schedule on, HorizonScan runs this topic profile daily, weekly or every N days (Custom), as "
+               "picked above, while the app is open; changing it keeps the approved plan. Run now starts one run straight away; it waits if a "
                "run is already going.", className="muted"),
     ])
 
 
-def cadence_picked(pid, cadence, tick):
-    """Save a new cadence. The switch is redrawn with the saved value, which also fires this: then nothing changes."""
+def _days(value) -> int | None:
+    """The every-N-days box as a whole number, or None if it is empty or not one."""
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return None
+    return int(n) if n == int(n) else None
+
+
+def cadence_picked(pid, cadence, days, tick):
+    """Save a new cadence (Custom uses the every-N-days box). The controls are redrawn with the saved values, which
+    also fires this: then nothing changes."""
     from ...profiles import set_cadence
 
-    if not pid or cadence not in ("daily", "weekly"):
+    if not pid or cadence not in {o["value"] for o in CADENCE_OPTIONS}:
         return no_update, no_update
+    n = _days(days) if cadence == "custom" else None
+    if cadence == "custom" and (n is None or not 1 <= n <= MAX_CADENCE_DAYS):
+        return html.Span(f"Enter a whole number of days between runs, 1 to {MAX_CADENCE_DAYS}.", className="warn"), \
+            no_update
     try:
-        if load_profile(pid).cadence.value == cadence:
+        p = load_profile(pid)
+        if p.cadence.value == cadence and p.cadence_days == n:
             return no_update, no_update
-        set_cadence(pid, cadence)
+        p = set_cadence(pid, cadence, n)
     except (FileNotFoundError, ValueError) as exc:
         return html.Span(str(exc), className="bad"), no_update
-    return html.Span(f"Cadence set to {cadence}.", className="ok"), (tick or 0) + 1
+    return html.Span(f"Cadence set to {p.cadence_label}.", className="ok"), (tick or 0) + 1
+
+
+def _count(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def delete_question(p, st=None):
+    """What Delete will remove, shown before it does."""
+    st = st or get_storage()
+    runs, digests = st.count(Run, profile_id=p.id), st.count(Digest, profile_id=p.id)
+    busy = active_run(p.id, st)
+    return html.Div([
+        html.B(f"Delete the topic profile {p.name} ({p.id})?"),
+        html.P(f"A run is {busy.status} now: wait for it to finish before deleting.", className="warn",
+               style={"margin": "6px 0 0"}) if busy else None,
+        html.P(f"This removes its file, its plan, {_count(runs, 'run', 'runs')} with their history, "
+               f"{_count(digests, 'summary', 'summaries')} and your ratings for it. Items already fetched stay cached for other topic profiles. This cannot be "
+               "undone.", style={"margin": "6px 0 0"}),
+        html.P("To only stop it running, turn its schedule off in step 3 instead.", className="muted",
+               style={"margin": "6px 0 0"})])
+
+
+def delete_confirmed(n, pid, tick):
+    """(confirm style, message, table, picker options, picked, tick) after Delete in the confirmation."""
+    from ...profiles import delete_profile
+
+    if not n or not pid:
+        return no_update, no_update, no_update, no_update, no_update, no_update
+    if not profile_path(pid).exists():  # e.g. deleted in another tab
+        return {"display": "none"}, html.Span(f"The topic profile {pid} is already deleted.", className="warn"), \
+            profile_table(), _profile_options(), None, no_update
+    try:
+        p = load_profile(pid)
+        gone = delete_profile(pid)
+    except (FileNotFoundError, ValueError) as exc:
+        return {"display": "none"}, html.Span(str(exc), className="bad"), no_update, no_update, no_update, no_update
+    msg = html.Span(f"Deleted the topic profile {p.name} ({p.id}), with {_count(gone['runs'], 'run', 'runs')} and "
+                    f"{_count(gone['summaries'], 'summary', 'summaries')}.", className="ok")
+    return {"display": "none"}, msg, profile_table(), _profile_options(), None, (tick or 0) + 1
 
 
 def resume_offer(last, busy, st):
@@ -484,7 +549,7 @@ def digest_view(p):
 STEPS = [
     ("Topic profile", "What to watch: make one with the assistant or the form, or change the picked one."),
     ("Plan", "The AI proposes search terms per source. Edit them if you like, then approve."),
-    ("Schedule or run", "Turn the schedule on for daily or weekly runs, or run it once now."),
+    ("Schedule or run", "Pick how often it runs (daily, weekly or every N days) and turn the schedule on, or run it once now."),
     ("Digest", "Each run makes a digest (and an email, if set up)."),
 ]
 
@@ -588,7 +653,14 @@ def layout(_search: str = ""):
             html.Div(className="row", children=[
                 dcc.Dropdown(id="pick-profile", options=_profile_options(), placeholder="Pick a topic profile",
                              className="grow"),
-                html.Button("New topic profile", id="new-profile", className="btn")]),
+                html.Button("New topic profile", id="new-profile", className="btn"),
+                html.Button("Delete", id="delete-profile", className="btn danger", disabled=True,
+                            title="Delete the picked topic profile (asks first)")]),
+            html.Div(id="delete-confirm", className="confirm danger", style={"display": "none"}, children=[
+                html.Div(id="delete-confirm-text"),
+                html.Div(className="row", style={"marginTop": "10px"}, children=[
+                    html.Button("Delete", id="delete-confirm-go", className="btn danger"),
+                    html.Button("Cancel", id="delete-confirm-cancel", className="btn")])]),
             html.Div(style={"marginTop": "12px"}, children=workflow_view(None)),
             # Plan messages sit above the panels, so they stay visible when approval opens step 3.
             dcc.Loading(html.Div(id="plan-result", className="flash")),
@@ -729,7 +801,7 @@ def register(app):
                   Output("dry-run-all", "disabled"), Output("make-plan", "children"),
                   Output("schedule-view", "children"), Output("toggle-schedule", "children"),
                   Output("toggle-schedule", "disabled"), Output("run-now", "disabled"), Output("digest-view", "children"),
-                  Input("step", "data"), Input("pick-profile", "value"), Input("tick", "data"))
+                  Output("delete-profile", "disabled"), Input("step", "data"), Input("pick-profile", "value"), Input("tick", "data"))
     def render(step, pid, _tick):
         """Draw the strip and open one panel: the clicked step, or the picked profile's next step."""
         valid = pid in {p.id for p in list_profiles()[0]}
@@ -745,7 +817,7 @@ def register(app):
             head = html.P("Making a new topic profile. Pick one above to work on it instead.", className="muted")
             return (*kids, *classes, *styles, head, plan_view(None), True, True, True, True, "Make a plan",
                     html.P("Pick a topic profile first.", className="muted"), "Turn schedule on", True, True,
-                    html.P("Pick a topic profile first.", className="muted"))
+                    html.P("Pick a topic profile first.", className="muted"), True)
         p = load_profile(pid)
         ps = plan_status(p)
         plan = latest_plan(pid)
@@ -755,7 +827,7 @@ def register(app):
         return (*kids, *classes, *styles, head, plan_editor(p, plan, ps), not has_plan, not has_plan, not has_plan,
                 not has_plan, "Make a new plan" if has_plan else "Make a plan", schedule_view(p, ps),
                 "Turn schedule off" if p.schedule_on else "Turn schedule on", ps != "approved", ps != "approved",
-                digest_view(p))
+                digest_view(p), False)
 
     @app.callback(Output("pick-profile", "value", allow_duplicate=True),
                   Input({"type": "profile-row", "id": ALL}, "n_clicks"), prevent_initial_call=True)
@@ -920,10 +992,33 @@ def register(app):
             return html.Span(str(exc), className="bad"), no_update, no_update, no_update
 
     @app.callback(Output("action-result", "children", allow_duplicate=True), Output("tick", "data", allow_duplicate=True),
-                  Input("cadence-pick", "value"), State("pick-profile", "value"), State("tick", "data"),
+                  Input("cadence-pick", "value"), Input("cadence-days", "value"), State("pick-profile", "value"),
+                  State("tick", "data"), prevent_initial_call=True)
+    def pick_cadence(cadence, days, pid, tick):
+        return cadence_picked(pid, cadence, days, tick)
+
+    @app.callback(Output("delete-confirm", "style"), Output("delete-confirm-text", "children"),
+                  Input("delete-profile", "n_clicks"), Input("delete-confirm-cancel", "n_clicks"),
+                  Input("pick-profile", "value"), prevent_initial_call=True)
+    def ask_delete(_d, _c, pid):
+        """Delete first says what it will remove and asks to confirm; Cancel or picking another profile hides it."""
+        hide = ({"display": "none"}, no_update)
+        if ctx.triggered_id != "delete-profile" or not ctx.triggered[0]["value"] or not pid:
+            return hide
+        try:
+            return {}, delete_question(load_profile(pid))
+        except (FileNotFoundError, ValueError) as exc:
+            return {}, html.Span(str(exc), className="bad")
+
+    @app.callback(Output("delete-confirm", "style", allow_duplicate=True),
+                  Output("plan-result", "children", allow_duplicate=True),
+                  Output("profile-table", "children", allow_duplicate=True),
+                  Output("pick-profile", "options", allow_duplicate=True),
+                  Output("pick-profile", "value", allow_duplicate=True), Output("tick", "data", allow_duplicate=True),
+                  Input("delete-confirm-go", "n_clicks"), State("pick-profile", "value"), State("tick", "data"),
                   prevent_initial_call=True)
-    def pick_cadence(cadence, pid, tick):
-        return cadence_picked(pid, cadence, tick)
+    def do_delete(n, pid, tick):
+        return delete_confirmed(n, pid, tick)
 
     @app.callback(Output("action-result", "children", allow_duplicate=True),
                   Output("tick", "data", allow_duplicate=True), Output("run-started", "data", allow_duplicate=True),
@@ -1017,14 +1112,15 @@ def register(app):
                   State("f-id", "value"), State("f-name", "value"), State("f-scope", "value"),
                   State("f-include", "value"), State("f-exclude", "value"), State("f-sources", "value"),
                   State("f-feeds", "value"), State("f-window", "value"), State("f-cadence", "value"),
-                  State("f-notify", "value"), prevent_initial_call=True)
-    def form_draft(_n, pid, name, scope, inc, exc, sources, feeds, window, cadence, notify):
+                  State("f-notify", "value"), State("f-cadence-days", "value"), prevent_initial_call=True)
+    def form_draft(_n, pid, name, scope, inc, exc, sources, feeds, window, cadence, notify, days):
         split = lambda s: [x.strip() for x in (s or "").split(",") if x.strip()]  # noqa: E731
         data = {"id": (pid or "").strip(), "name": (name or "").strip(), "scope": (scope or "").strip(),
                 "include": split(inc), "exclude": split(exc), "sources": sources or [],
                 "feeds": [f.strip() for f in (feeds or "").splitlines() if f.strip()],
-                "window_days": window, "cadence": cadence, "notify": (notify or "").strip() or None,
-                "schedule_on": True}
+                "window_days": window, "cadence": cadence,
+                **({"cadence_days": _days(days)} if cadence == "custom" else {}),
+                "notify": (notify or "").strip() or None, "schedule_on": True}
         return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
 
     @app.callback(Output("draft-check", "children"), Input("check-draft", "n_clicks"), Input("draft-yaml", "value"),
