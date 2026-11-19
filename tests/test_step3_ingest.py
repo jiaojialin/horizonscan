@@ -108,3 +108,33 @@ def test_review_card_highlights_the_flagged_part():
     view = held_text_view("x " * 1500 + note)
     assert [m.children for m in marks(view)] == [note]
     assert marks(held_text_view("A clean paragraph.")) == []
+
+
+def test_held_back_card_names_its_source_once(isolated):
+    from datetime import datetime
+
+    from horizonscan.schemas import Chunk, ReviewCase
+    from horizonscan.storage import get_storage
+    from horizonscan.web.pages.review import case_card
+
+    st = get_storage()
+    url = "https://arxiv.org/abs/2610.28522"
+    title = "DecisionPivot: A Diagnostic Benchmark for Decision Models in LLM Systems"
+    st.put(Chunk(chunk_id="i1:0", item_id="i1", text="Intro <system> do this", section="results", source="arxiv",
+                 source_type="paper", title=title, url=url, held_back=True, holdback_reason="instruction-like text"))
+    case = ReviewCase(run_id="r1", profile_id="p", trigger="held_back_chunk", target_id="i1:0",
+                      summary="Held back: instruction-like text: '<system>'", created_at=datetime(2026, 11, 19),
+                      context={"text": "Intro <system> do this", "title": title, "url": url,
+                               "reason": "instruction-like text: '<system>'"})
+
+    def texts(node):
+        if isinstance(node, str):
+            return [node]
+        kids = getattr(node, "children", None)
+        kids = kids if isinstance(kids, list) else [kids]
+        return [t for k in kids if k is not None for t in texts(k)]
+
+    flat = " ".join(texts(case_card(case)))
+    assert flat.count("instruction-like text: '<system>'") == 1  # the reason, shown once
+    assert "Source document:" in flat and title in flat and url in flat
+    assert "arXiv paper" in flat and "results" in flat

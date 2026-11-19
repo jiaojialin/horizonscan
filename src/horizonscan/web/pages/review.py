@@ -56,13 +56,42 @@ def held_text_view(text: str):
     ])
 
 
+SOURCE_NAME = {"arxiv": "arXiv", "semantic_scholar": "Semantic Scholar", "github": "GitHub", "openreview": "OpenReview",
+               "huggingface": "Hugging Face", "arena": "Arena", "artificial_analysis": "Artificial Analysis",
+               "hackernews": "Hacker News", "youtube": "YouTube", "anthropic": "Anthropic"}
+KIND_NAME = {"paper": "paper", "repo": "repository", "model": "model page", "dataset": "dataset page",
+             "announcement": "announcement", "news": "news article", "leaderboard": "leaderboard",
+             "discussion": "discussion", "video": "video"}
+
+
+def held_source_line(chunk: Chunk | None, title: str, url: str):
+    """Where a held-back chunk came from: the document's title (linked), what kind of document it is, and its URL."""
+    title, url = (chunk.title if chunk else "") or title, (chunk.url if chunk else "") or url
+    kind = []
+    if chunk and (chunk.source_type or chunk.source):
+        k = KIND_NAME.get(chunk.source_type, chunk.source_type or "document")
+        src = SOURCE_NAME.get(chunk.source, chunk.source)
+        kind.append(f"{k} from an RSS feed" if chunk.source == "rss" else f"{src} {k}".strip())
+        if chunk.section and chunk.section != "body":
+            kind.append(f"section “{chunk.section}”")
+    return html.Div(className="held-source", children=[
+        html.Span("Source document: ", className="muted"),
+        html.A(title or url or "(no title)", href=url or "#", target="_blank"),
+        html.Span(f" · {', '.join(kind)}" if kind else "", className="muted"),
+        html.Div(html.A(url, href=url, target="_blank"), className="muted held-url") if url and title else None,
+        html.Div("The text below is the one piece (chunk) of this document that was held back; "
+                 "the rest of it was stored as usual.", className="muted"),
+    ])
+
+
 def case_card(case):
     st = get_storage()
     ctx_ = case.context or {}
-    body = [html.Div(className="row", children=[html.B(TRIGGER_TEXT.get(case.trigger, case.trigger)),
-                                                html.Span(f"{case.created_at:%Y-%m-%d %H:%M} · {case.profile_id}",
-                                                          className="muted")]),
-            html.P(case.summary)]
+    head = html.Div(className="row", children=[html.B(TRIGGER_TEXT.get(case.trigger, case.trigger)),
+                                               html.Span(f"{case.created_at:%Y-%m-%d %H:%M} · {case.profile_id}",
+                                                         className="muted")])
+    # A held-back chunk's summary only repeats its reason, which the card shows on its own line below.
+    body = [head] if case.trigger == "held_back_chunk" else [head, html.P(case.summary)]
     if ctx_.get("score") is not None:
         body.append(html.P(f"Critic score: {ctx_['score']:.2f}", className="muted"))
     if case.trigger in ("near_threshold", "critic_code_disagree"):
@@ -84,8 +113,10 @@ def case_card(case):
     elif case.trigger == "single_source_best":
         body += [html.Blockquote(ctx_.get("text", "")), *_chunk_box(ctx_.get("chunk_ids", []))]
     elif case.trigger == "held_back_chunk":
-        body += [html.P(f"Reason: {ctx_.get('reason')}", className="warn"),
-                 html.P([html.A(ctx_.get("title", ""), href=ctx_.get("url", "#"), target="_blank")]),
+        reason = ctx_.get("reason") or case.summary.removeprefix("Held back: ")
+        body += [html.P(f"Reason: {reason}", className="warn"),
+                 held_source_line(st.get(Chunk, case.target_id) if case.target_id else None,
+                                  ctx_.get("title", ""), ctx_.get("url", "")),
                  held_text_view(ctx_.get("text", ""))]
     elif case.trigger == "relevance_gate_failed":
         for t in ctx_.get("themes", []):
