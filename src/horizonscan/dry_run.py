@@ -19,11 +19,13 @@ which scores chunks.
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -269,10 +271,10 @@ def _harvest(profile: Profile, plan: SearchPlan, out: DryRun, clients: dict | No
                                 embedder=embedder, clients=clients)
                 run = Run(profile_id=profile.id, window_start=start, window_end=end, status="running")
                 scorer = TopicScorer(profile, embedder)
-                for source in profile.sources:  # one source at a time, so the page can show progress
+
+                def search(source: str) -> tuple[SourceCheck, list[Item]]:
+                    """One source, in a worker thread (or inline); its row on the page updates as it goes."""
                     check = by_source[source]
-                    if check.reused:
-                        continue
                     check.status = "running"
                     check.sig = check.sig or query_signature(plan, source)
                     q = plan.query_for(source)
@@ -281,7 +283,7 @@ def _harvest(profile: Profile, plan: SearchPlan, out: DryRun, clients: dict | No
                     one = Profile.model_validate({**profile.model_dump(exclude={"fingerprint"}), "sources": [source]})
                     res = IngestResult()
                     sent: list[dict] = []
-                    token = REQUEST_LOG.set(sent)
+                    token = REQUEST_LOG.set(sent)  # per thread: each source lists only what it sent
                     try:
                         got = worker.harvest(one, plan, run, start, end, res)
                     finally:
@@ -299,7 +301,20 @@ def _harvest(profile: Profile, plan: SearchPlan, out: DryRun, clients: dict | No
                         check.status = "ok" if got else "empty"
                         check.samples = [{"title": i.title, "url": i.url} for i in got[:3]]
                         check.item_list = [{"title": i.title, "url": i.url} for i in got[:MAX_LISTED]]
-                    scorer.score(check, got, out.gate)  # on topic, per source, as soon as it is done
+                    return check, got
+
+                # Sources are different sites and APIs, so they are checked in parallel, like a run's harvest
+                # (ingestion.parallel_sources). The on-topic estimate runs in this thread, as each one finishes.
+                pending = [s for s in profile.sources if not by_source[s].reused]
+                workers = min(max(1, int(get_config().ingestion.get("parallel_sources", 1))), len(pending) or 1)
+                if workers == 1:
+                    for source in pending:
+                        scorer.score(*search(source), out.gate)
+                else:
+                    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="dryrun") as pool:
+                        futures = [pool.submit(contextvars.copy_context().run, search, s) for s in pending]
+                        for f in as_completed(futures):
+                            scorer.score(*f.result(), out.gate)
                 if not scorer.enabled:
                     out.checks.append(("warn", "No Gemini key, so the dry run cannot estimate how many results "
                                                "are on the topic."))
