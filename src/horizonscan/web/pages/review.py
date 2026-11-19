@@ -44,7 +44,7 @@ def case_card(case):
     if case.trigger in ("near_threshold", "critic_code_disagree"):
         d = digest_for_run(case.run_id, st)
         if d:
-            body.append(html.P([dcc.Link("Open the digest", href=f"/digests?digest={d.digest_id}"),
+            body.append(html.P([dcc.Link("Open the digest", href=f"/?digest={d.digest_id}"),
                                 " · edit any claim below; an edited claim must still pass the output check."]))
             claims = {c.claim_id: c for c in st.find(Claim, digest_id=d.digest_id)}
             for cid in d.claim_ids:

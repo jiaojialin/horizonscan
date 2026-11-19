@@ -24,7 +24,7 @@ STATUS_CLASS = {"approved": "ok", "needs approval": "warn", "changed since appro
 
 ORIGIN = {
     "planner": ("Proposed by the Retrieval Planner (AI).", "muted"),
-    "default": ("Rule-based default plan: the AI planner was not available (is ANTHROPIC_API_KEY set on the Setup "
+    "default": ("Rule-based default plan: the AI planner was not available (is ANTHROPIC_API_KEY set on the Settings "
                 "page?). It uses the profile's include terms everywhere; edit it, or click Make a new plan later.",
                 "warn"),
     "edited": ("Edited by you.", "ok"),
@@ -452,7 +452,7 @@ def digest_view(p):
     digests = sorted(get_storage().find(Digest, profile_id=p.id), key=lambda d: d.created_at, reverse=True)
     if not digests:
         return html.P("No digest yet. It appears here after the first run finishes.", className="muted")
-    return html.Ul([html.Li([dcc.Link(_fmt(d.created_at), href=f"/digests?digest={d.digest_id}"),
+    return html.Ul([html.Li([dcc.Link(_fmt(d.created_at), href=f"/?digest={d.digest_id}"),
                              html.Span(f" · {d.status}", className=f"status-{d.status}"),
                              html.Div(d.summary[:160] + ("…" if len(d.summary) > 160 else ""), className="muted")])
                     for d in digests[:8]])
@@ -575,7 +575,7 @@ def layout(_search: str = ""):
             panel(0, [
                 html.H2("Step 1 · Profile", className="panel-title"),
                 html.Div(id="profile-panel-head", className="row"),
-                dcc.Tabs(id="make-tabs", value="chat", children=[
+                dcc.Tabs(id="make-tabs", value="chat", parent_className="seg", children=[
                     dcc.Tab(label="Profile assistant", value="chat", children=[
                         html.P("Chat with the assistant to draft a profile, or click Change this profile to "
                                "change the picked one. It drafts the YAML below; you save it.", className="muted",
@@ -656,7 +656,7 @@ def chat_status(state, sent: bool):
     """One clear line under the chat after each Send: what happened and what to do next."""
     if not sent:  # nothing reached the assistant (missing key, reply limit, budget)
         note = " ".join(state.notes)
-        extra = [" ", dcc.Link("Open Setup", href="/")] if "ANTHROPIC_API_KEY" in note else []
+        extra = [" ", dcc.Link("Open Settings", href="/settings")] if "ANTHROPIC_API_KEY" in note else []
         return html.Div(className="notice", children=[html.B("Not sent. "), note, *extra,
                                                       " Your message is still in the box."])
     last = state.messages[-1]["content"] if state.messages else ""
@@ -887,7 +887,7 @@ def register(app):
                 msg = html.Span(f"Schedule turned {'on' if p.schedule_on else 'off'}.", className="ok")
             else:
                 if missing_required_keys():
-                    return (html.Span(f"Set these keys on the Setup page first: {', '.join(missing_required_keys())}.",
+                    return (html.Span(f"Set these keys on the Settings page first: {', '.join(missing_required_keys())}.",
                                       className="warn"), no_update, no_update, no_update)
                 busy = active_run(pid)
                 started = start_run(pid).run_id

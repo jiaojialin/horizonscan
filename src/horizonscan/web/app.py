@@ -1,6 +1,6 @@
 """The local Dash web app: the only interface the user needs. Bound to 127.0.0.1.
 
-Pages: Setup, Profiles, Digests, Review, Runs, Evaluation. The scheduler runs inside
+Pages: Summary, Profiles, Review, Runs, Evaluation, and Settings at the bottom. The scheduler runs inside
 this process. The user picks profiles, runs and digests from lists and never types an ID.
 """
 from __future__ import annotations
@@ -22,14 +22,15 @@ from .pages import digests, evaluation, profiles, review, runs, setup
 # half-loaded module in sys.modules (plotly checks sys.modules without importing) and fails with "partially
 # initialized module 'numpy' has no attribute 'ndarray'".
 
-PAGES = [
-    ("/", "Setup", setup),
+PAGES = [  # in sidebar order; the last one (Settings) sits at the bottom
+    ("/", "Summary", digests),
     ("/profiles", "Profiles", profiles),
-    ("/digests", "Digests", digests),
     ("/review", "Review", review),
     ("/runs", "Runs", runs),
     ("/evaluation", "Evaluation", evaluation),
+    ("/settings", "Settings", setup),
 ]
+ALIASES = {"/summary": "/", "/digests": "/", "/setup": "/settings"}  # older links (e.g. in sent emails) still work
 
 
 def create_app(start_scheduler: bool = True) -> dash.Dash:
@@ -45,13 +46,15 @@ def create_app(start_scheduler: bool = True) -> dash.Dash:
     @app.callback(Output("nav", "children"), Output("page", "children"), Input("url", "pathname"),
                   Input("url", "search"))
     def route(path, search):
-        path = path or "/"
+        path = ALIASES.get(path or "/", path or "/")
+        link = lambda href, name: dcc.Link(name, href=href, className="active" if path == href else "")  # noqa: E731
         links = [html.Div(className="brand", children=["HorizonScan", html.Small("research horizon scanning")])]
-        links += [dcc.Link(name, href=href, className="active" if path == href else "") for href, name, _ in PAGES]
+        links += [link(href, name) for href, name, _ in PAGES[:-1]]
+        links += [html.Div(className="nav-bottom", children=[link(PAGES[-1][0], PAGES[-1][1])])]
         for href, _, mod in PAGES:
             if path == href:
                 return links, mod.layout(search or "")
-        return links, html.Div([html.H1("Not found"), dcc.Link("Back to Setup", href="/")])
+        return links, html.Div([html.H1("Not found"), dcc.Link("Back to Summary", href="/")])
 
     for _, _, mod in PAGES:
         mod.register(app)

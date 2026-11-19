@@ -1,4 +1,4 @@
-"""Setup: paste API keys and email settings, see which sources will work, storage status, test email."""
+"""Settings: paste API keys and email settings, see which sources will work, storage status, test email."""
 from __future__ import annotations
 
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
@@ -99,7 +99,7 @@ def _storage():
 def layout(_search: str = ""):
     smtp = {k["name"]: k["status"] for k in key_status() if k["name"] in SMTP_KEYS}
     return html.Div([
-        html.H1("Setup"),
+        html.H1("Settings"),
         html.P("Keys are stored outside the HorizonScan folder, so they survive new versions and re-installs, "
                "and are shown here only by their last 4 characters.", className="lede"),
         html.P(["Stored in: ", html.B(store_label())], className="muted"),
@@ -115,7 +115,7 @@ def layout(_search: str = ""):
         html.Div(className="card", children=[
             html.H2("Email (optional)", style={"marginTop": 0}),
             html.P("HorizonScan has no mail server of its own: it sends the \"digest ready\" email through an SMTP "
-                   "account you already have. Without one, runs still work and every digest is on the Digests and "
+                   "account you already have. Without one, runs still work and every digest is on the Summary and "
                    "Runs pages; you just get no email. HOST and FROM are needed; most providers also need USER and "
                    "PASSWORD. Port 587 uses STARTTLS (the default), 465 uses SSL.", className="muted"),
             html.P(["Gmail: host ", html.Code("smtp.gmail.com"), ", port ", html.Code("587"),

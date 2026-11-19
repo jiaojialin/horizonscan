@@ -80,7 +80,7 @@ class GeminiBackend:
 
         key = get_secret("GEMINI_API_KEY")
         if not key:
-            raise RuntimeError("GEMINI_API_KEY is not set. Paste it on the Setup page.")
+            raise RuntimeError("GEMINI_API_KEY is not set. Paste it on the Settings page.")
         self.client = genai.Client(api_key=key)
         self._types = __import__("google.genai.types", fromlist=["types"])
 

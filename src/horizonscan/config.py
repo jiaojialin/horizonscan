@@ -146,7 +146,7 @@ def _migrate_legacy_env() -> list[str]:
     where = secret_store().save(values)
     fd = os.open(ENV_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(f"# HorizonScan moved these keys to: {where}\n# Manage them on the Setup page.\n")
+        fh.write(f"# HorizonScan moved these keys to: {where}\n# Manage them on the Settings page.\n")
         fh.writelines(f"{n}=\n" for n in ALL_SETTING_NAMES)
     return sorted(values)
 

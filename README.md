@@ -67,7 +67,7 @@ The full design, its evolution across the course modules and every fixed paramet
    The first start makes a virtual environment, installs everything (several GB, mostly PyTorch for Docling;
    it takes several minutes), turns on the secret-scan hook in a git clone, and opens the web app at
    <http://127.0.0.1:8050>.
-4. On the **Setup** page, paste your keys and click **Save**:
+4. On the **Settings** page (bottom of the sidebar), paste your keys and click **Save**:
 
    | Key | Used for | Needed |
    |---|---|---|
@@ -85,10 +85,10 @@ The full design, its evolution across the course modules and every fixed paramet
 Every time after that, double-click the same start file and leave its window open: the scheduler runs inside
 the web app, and on start it runs any profile that came due while it was closed.
 
-**Keeping keys secret.** The Setup page stores keys in your OS keychain: macOS Keychain, Windows Credential
+**Keeping keys secret.** The Settings page stores keys in your OS keychain: macOS Keychain, Windows Credential
 Manager, or the Secret Service keyring (GNOME Keyring, KWallet) on a Linux desktop. Where no keychain is
 available (headless Linux, or a keychain locked over SSH), it uses a private file instead,
-`~/.config/horizonscan/secrets.env` (mode 600; `%APPDATA%\horizonscan` on Windows). The Setup page says which
+`~/.config/horizonscan/secrets.env` (mode 600; `%APPDATA%\horizonscan` on Windows). The Settings page says which
 one is in use. Both live outside the project folder, so keys survive a `git pull`, a new download, a
 re-install or deleting the folder, and never travel with a zipped copy of the project. Keys from an older
 project-folder `.env` are moved there automatically and blanked in the old file. The page shows each key as
@@ -103,12 +103,12 @@ You type no commands and no IDs. Everything is a page, a list or a button.
 
 | Page | What you do there |
 |---|---|
-| **Setup** | Paste API keys and email settings (stored in your OS keychain); see which sources will run and the storage status; send a test email. |
+| **Summary** | The first page. Pick a profile and a digest. Click a citation number to see the cited chunk and a link to the original. Rate bullets and items as relevant, not relevant or noise. |
 | **Profiles** | One profile at a time through four steps, shown as a **How it works** strip that marks what is done and opens the next step's panel (click any step to open it): **Profile** (make one with the profile assistant or the form, or change the picked one), **Plan** (the Retrieval Planner proposes search terms and qualifiers per source and the feed list; edit any of them, optionally **Dry run** it (every source is searched with the plan as shown, edits included, over the run's window, in a throwaway database, so nothing real changes and no Claude calls are made; it reports items, an on-topic estimate and the top results per source, failures and skipped sources, what a real run would still need, and the steps it would run next), then **Approve plan**; edits pass the same checks as the planner's output, and the plan says whether the AI, the rule-based fallback or you wrote it), **Schedule or run** (schedule on or off, **Run now**), **Digest** (the profile's digests). |
-| **Digests** | Pick a profile and a digest. Click a citation number to see the cited chunk and a link to the original. Rate bullets and items as relevant, not relevant or noise. |
 | **Review** | Decide held cases: approve, edit (the edit must pass the output check again) or reject a held digest; keep or remove a one-source "new best" claim; approve or drop a held-back chunk. |
 | **Runs** | Each run as a diagram of its eight stages (check → learn → harvest → cluster → retrieve → synthesize → check_output → route): done, running now, waiting, failed or ended early, with time (to the hundredth of a second under 1 s; the running stage and the run's total count up every second), LLM calls and tokens per stage, a live line saying what the running stage is doing now ("Searching github (3 of 8)", "Embedding 412 chunks", "Critic scoring outline 2 of 3"; a failed run keeps the line it stopped on), the harvest's sources one by one (done with their item count, being searched with a timer, failed, skipped, reused, waiting), whether each stage is an agent, code with one LLM call per item, or plain code, and which agents work in it (Retrieval Planner; Thought Generator and Critic) with their calls. Under it, the Tree-of-Thought search drawn as a tree: every outline, mapping and draft with its Critic scores, kept, pruned, revived by backtrack or selected, and the path to the selected draft, live while synthesis runs. Past runs with status and alerts, metrics charts, and each run's report (which draws the same tree). **Resume** a failed run after fixing the problem (a key, a quota): the new run keeps the same dates, reads every source the failed run already searched from its saved results, and searches only the sources that failed, were skipped, never ran, or whose search you changed. Step 3 on the Profiles page offers the same button when the last run failed; from the command line: `horizonscan run --profile <id> --resume-from <run_id>`. |
 | **Evaluation** | **Run evaluation** (section below), **Replay** the recorded evaluation with no keys, label claims and branches, see the results table. |
+| **Settings** (bottom of the sidebar) | Paste API keys and email settings (stored in your OS keychain); see which sources will run and the storage status; send a test email. |
 
 **Speed.** The harvest, and the dry run's source checks, search sources in parallel (`ingestion.parallel_sources`, 4) and download RSS feeds in
 parallel (`ingestion.parallel_feeds`, 8); the polite-fetch delay still holds per site. On a network where IPv6 does
@@ -123,7 +123,7 @@ app folder: `~/Library/Application Support/horizonscan` on macOS, `~/.local/shar
 topic profile (see [`profiles/example.yaml`](profiles/example.yaml) in the repo for the format) and `data/`
 holds the SQLite database (runs, feedback, learned preferences, review queue, traces), the vector index,
 and each run's `digests/<profile>/<date>-<run>/digest.md` and `report.html`. So a `git pull`, a new
-download, a re-install or deleting the project folder keeps every profile and digest. The Setup page shows
+download, a re-install or deleting the project folder keeps every profile and digest. The Settings page shows
 the folder. `HORIZONSCAN_HOME` moves it; `HORIZONSCAN_DATA` and `HORIZONSCAN_PROFILES` move one part each.
 
 Older versions kept `data/` and `profiles/` inside the project. The first start of this version copies them

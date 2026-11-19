@@ -64,7 +64,7 @@ def compose(profile_name: str, run: Run, digest: Digest | None, storage: Storage
     if other:
         lines += ["", "Alerts:"] + [f"- {a.kind}: {a.message}" for a in other[:10]]
     if digest:
-        lines += ["", f"Open in the web app (this computer only): {app_link('/digests?digest=' + digest.digest_id)}"]
+        lines += ["", f"Open in the web app (this computer only): {app_link('/?digest=' + digest.digest_id)}"]
         if digest.markdown_path:
             lines.append(f"File: {digest.markdown_path}")
     return subject, redact("\n".join(lines))

@@ -34,7 +34,7 @@ def _start(replay: bool) -> str:
     if _running():
         return "An evaluation is already running."
     if not replay and missing_required_keys():
-        return f"Set these keys on the Setup page first: {', '.join(missing_required_keys())}."
+        return f"Set these keys on the Settings page first: {', '.join(missing_required_keys())}."
     if replay and not (_paths()["snapshot"] / "manifest.json").exists():
         return "There is no recorded evaluation to replay yet. Run the evaluation once with keys."
     global _proc

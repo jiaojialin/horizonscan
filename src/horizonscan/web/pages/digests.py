@@ -1,4 +1,4 @@
-"""Digests: pick a profile and a digest; open citations; rate bullets and items."""
+"""Summary (digests): pick a profile and a digest; open citations; rate bullets and items."""
 from __future__ import annotations
 
 from urllib.parse import parse_qs
@@ -114,6 +114,18 @@ def render(digest_id: str | None):
     return html.Div(body)
 
 
+def _getting_started() -> list:
+    """Summary is the first page: point a new user to Settings for keys, then to Profiles."""
+    from ...config import missing_required_keys
+
+    missing = missing_required_keys()
+    if missing:
+        return [html.Div(className="notice", children=[
+            f"To get started, add your API keys ({', '.join(missing)}) on the ", dcc.Link("Settings", href="/settings"),
+            " page, then make a profile on the ", dcc.Link("Profiles", href="/profiles"), " page."])]
+    return []
+
+
 def layout(search: str = ""):
     q = parse_qs((search or "").lstrip("?"))
     digest_id = (q.get("digest") or [None])[0]
@@ -129,9 +141,10 @@ def layout(search: str = ""):
         digest_id = opts[0]["value"]
     return html.Div([
         dcc.Store(id="dg-current", data=digest_id),
-        html.H1("Digests"),
+        html.H1("Summary"),
         html.P("Each claim cites a chunk: click a number to see the cited text. Rate bullets and items; ratings "
                "change how the next run ranks results.", className="lede"),
+        *_getting_started(),
         html.Div(className="row", children=[
             dcc.Dropdown(id="dg-profile", options=[{"label": p.name, "value": p.id} for p in profiles], value=profile_id,
                          placeholder="Profile", clearable=False, className="grow"),

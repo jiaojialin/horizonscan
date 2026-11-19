@@ -313,7 +313,7 @@ def tot_view(run: Run, storage=None):
 RESUME_HELP = ("Start a new run over the same dates that reuses what this run already found: sources it searched "
                "with the same terms are not searched again, and items it stored are not embedded again. Only the "
                "sources that failed, were skipped, never ran or whose search you changed are searched. Fix the "
-               "problem first (for example a key or a quota on the Setup page).")
+               "problem first (for example a key or a quota on the Settings page).")
 
 
 def resume_control(r: Run, storage=None, at: str = "table"):

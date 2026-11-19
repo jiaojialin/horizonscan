@@ -69,7 +69,7 @@ def test_email_compose_names_outcome(fake_llm, no_parse, cfg, keys):
     d = get_storage().find(Digest, run_id=run.run_id)[0]
     subject, body = compose(p.name, run, d, get_storage())
     assert subject == f"[HorizonScan] {p.name}: Digest ready"
-    assert "Executive summary" in body and "http://127.0.0.1:8050/digests?digest=" in body
+    assert "Executive summary" in body and "http://127.0.0.1:8050/?digest=" in body
     assert send("me@example.com", subject, body) == "skipped: SMTP not set up"
 
 
@@ -241,7 +241,7 @@ def test_assistant_chat_without_key_keeps_the_message(monkeypatch):
                "calls": 1, "draft": ""}
     store, log, status, draft, box, disabled = chat_turn("chat-send", "Track cloud agents", earlier)
     text = _chat_text(status)
-    assert "Not sent" in text and "ANTHROPIC_API_KEY" in text and "Open Setup" in text
+    assert "Not sent" in text and "ANTHROPIC_API_KEY" in text and "Open Settings" in text
     assert "still in the box" in text
     assert box is no_update and store is no_update and draft is no_update  # nothing lost, nothing half-saved
     assert "Which topic?" in _chat_text(log) and "Track cloud agents" not in _chat_text(log)
@@ -378,3 +378,12 @@ def test_plan_messages_sit_outside_the_step_panels():
     panels = [c for c in page.children[-1].children if getattr(c, "id", "").startswith("panel-")]
     assert panels and all("plan-result" not in str(panel) for panel in panels)
     assert "plan-result" in str(page)
+
+
+def test_sidebar_order_names_and_old_links():
+    """Summary first, Settings last (at the bottom); older /digests and /setup links still open the right page."""
+    from horizonscan.web.app import ALIASES, PAGES
+
+    assert [name for _, name, _ in PAGES] == ["Summary", "Profiles", "Review", "Runs", "Evaluation", "Settings"]
+    assert PAGES[0][0] == "/" and PAGES[-1][0] == "/settings"
+    assert ALIASES["/digests"] == "/" and ALIASES["/setup"] == "/settings"
