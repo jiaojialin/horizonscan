@@ -158,7 +158,7 @@ def layout(search: str = ""):
         html.Div(className="row", children=[
             dcc.Dropdown(id="dg-profile", options=[{"label": p.name, "value": p.id} for p in profiles], value=profile_id,
                          placeholder="Topic profile", clearable=False, className="grow"),
-            dcc.Dropdown(id="dg-digest", options=opts, value=digest_id, placeholder="Digest", clearable=False,
+            dcc.Dropdown(id="dg-digest", options=opts, value=digest_id, placeholder="Summary", clearable=False,
                          className="grow")]),
         html.Div(className="split", style={"marginTop": "14px"}, children=[
             html.Div(className="card", id="dg-body", children=render(digest_id) if profiles else html.P(

@@ -311,3 +311,15 @@ html body .seg-radio input { position: absolute; opacity: 0; pointer-events: non
 
 /* A step's closing actions, at the bottom of its panel */
 .step-actions { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+
+/* Step 4 on the Profiles page: each summary marked by outcome. */
+.digest-list { list-style: none; padding: 0; margin: 0; }
+.digest-row { border-left: 4px solid var(--line); padding: 6px 10px; margin: 6px 0; border-radius: 4px;
+  background: var(--chip); }
+.digest-row.ok { border-left-color: var(--ok); }
+.digest-row.warn { border-left-color: var(--warn); }
+.digest-row.bad { border-left-color: var(--bad); }
+.digest-badge { display: inline-block; font-weight: 600; font-size: .85rem; margin-right: 8px; padding: 0 8px;
+  border-radius: 10px; border: 1px solid currentColor; }
+.digest-badge.ok { color: var(--ok); } .digest-badge.warn { color: var(--warn); } .digest-badge.bad { color: var(--bad); }
+.digest-mark { margin-right: 4px; }

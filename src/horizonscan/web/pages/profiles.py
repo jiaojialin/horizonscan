@@ -1,4 +1,4 @@
-"""Profiles: one profile at a time through four steps (profile, plan, schedule or run, digest).
+"""Profiles: one profile at a time through four steps (profile, plan, schedule or run, summary).
 
 The How it works strip shows where the picked profile is; clicking a step opens only that step's panel.
 """
@@ -26,7 +26,7 @@ STATUS_CLASS = {"approved": "ok", "needs approval": "warn", "changed since appro
 ORIGIN = {
     "planner": ("Proposed by the Retrieval Planner (AI).", "muted"),
     "default": ("Rule-based default plan: the AI planner was not available (is ANTHROPIC_API_KEY set on the Settings "
-                "page?). It uses the topic profile's include terms everywhere; edit it, or click Make a new plan later.",
+                "page?). It uses the topic profile's include terms everywhere; edit it, or click Replace with a new AI plan later.",
                 "warn"),
     "edited": ("Edited by you.", "ok"),
 }
@@ -165,7 +165,8 @@ def plan_editor(p, plan, ps: str):
                 f" · approved {_fmt(plan.approved_at)}" if plan.approved_at else ""]),
         html.P(origin, className=cls),
         html.P(["Planner's note: ", note], className="muted") if note and plan.origin != "edited" else None,
-        html.P("Change any search terms (comma-separated) or qualifiers, then click Approve plan. Your edits are "
+        html.P("To change this plan, edit it here: any search terms (comma-separated) or qualifiers, then click "
+               "Approve plan. Replace with a new AI plan starts over instead. Your edits are "
                "checked with the same rules as the AI's plan. The time window and exclude terms come from the "
                f"profile ({p.window_days} days; exclude: {', '.join(p.exclude) or 'none'}).", className="muted"),
         html.Table(className="t plan-table", children=[
@@ -534,14 +535,32 @@ def resume_offer(last, busy, st):
                     title=RESUME_HELP)])
 
 
+# Each summary's outcome: label, and ok (green), warn (amber) or bad (red).
+DIGEST_STATUS = {
+    "delivered": ("Delivered", "ok"),
+    "no_new_findings": ("No new findings", "ok"),
+    "held_for_review": ("Held for review", "warn"),
+    "fallback": ("Fallback: unverified", "warn"),
+    "failed": ("Failed", "bad"),
+    "rejected": ("Rejected", "bad"),
+}
+DIGEST_MARK = {"ok": "✓", "warn": "!", "bad": "✕"}
+
+
 def digest_view(p):
+    """The profile's summaries, newest first, each marked green (ok), amber (needs a look) or red (failed)."""
     digests = sorted(get_storage().find(Digest, profile_id=p.id), key=lambda d: d.created_at, reverse=True)
     if not digests:
-        return html.P("No digest yet. It appears here after the first run finishes.", className="muted")
-    return html.Ul([html.Li([dcc.Link(_fmt(d.created_at), href=f"/?digest={d.digest_id}"),
-                             html.Span(f" · {d.status}", className=f"status-{d.status}"),
-                             html.Div(d.summary[:160] + ("…" if len(d.summary) > 160 else ""), className="muted")])
-                    for d in digests[:8]])
+        return html.P("No summary yet. It appears here after the first run finishes.", className="muted")
+    rows = []
+    for d in digests[:8]:
+        label, kind = DIGEST_STATUS.get(d.status, (d.status.replace("_", " ").capitalize(), "warn"))
+        rows.append(html.Li(className=f"digest-row {kind}", children=[
+            html.Span([html.Span(DIGEST_MARK[kind], className="digest-mark"), label],
+                      className=f"digest-badge {kind}"),
+            dcc.Link(_fmt(d.created_at), href=f"/?digest={d.digest_id}"),
+            html.Div(d.summary[:160] + ("…" if len(d.summary) > 160 else ""), className="muted")]))
+    return html.Ul(rows, className="digest-list")
 
 
 # ---------------------------------------------------------------- the workflow strip
@@ -551,7 +570,7 @@ STEPS = [
     ("Topic profile", "What to watch: make one with the assistant or the form, or change the picked one."),
     ("Plan", "The AI proposes search terms per source. Edit them if you like, then approve."),
     ("Schedule or run", "Pick how often it runs (daily, weekly or every N days) and turn the schedule on, or run it once now."),
-    ("Digest", "Each run makes a digest (and an email, if set up)."),
+    ("Summary", "Each run makes a summary (and an email, if set up)."),
 ]
 
 
@@ -598,8 +617,12 @@ def workflow_state(profile_id: str | None) -> tuple[list[str], list[str]]:
         states.append("current")
         notes.append("Turn the schedule on or run now")
     if digests:
-        states.append("done")
-        notes.append(f"{len(digests)} digest(s)")
+        good = sum(1 for d in digests if DIGEST_STATUS.get(d.status, ("", "warn"))[1] == "ok")
+        bad = sum(1 for d in digests if DIGEST_STATUS.get(d.status, ("", "warn"))[1] == "bad")
+        states.append("blocked" if bad == len(digests) else "done")
+        parts = [f"{good} ok"] + ([f"{bad} failed"] if bad else []) + \
+                ([f"{len(digests) - good - bad} to check"] if len(digests) - good - bad else [])
+        notes.append(f"{_count(len(digests), 'summary', 'summaries')}: {', '.join(parts)}")
     else:
         states.append("todo")
         notes.append("Waiting for the first run" if states[2] == "done" or busy else "")
@@ -702,7 +725,9 @@ def layout(_search: str = ""):
             panel(1, [
                 html.H2("Step 2 · Plan", className="panel-title"),
                 html.Div(className="row", children=[
-                    html.Button("Make a plan", id="make-plan", className="btn"),
+                    html.Button("Make a plan", id="make-plan", className="btn",
+                                title="Ask the Retrieval Planner (AI) for a plan. If this topic profile already has "
+                                      "one, it is replaced; to adjust it, edit the table below and Approve plan."),
                     html.Button("Dry run", id="dry-run", className="btn",
                                 title="Search the sources that failed, changed or were not checked yet, with this "
                                       "plan as shown; earlier ok results are reused. Nothing real changes."),
@@ -734,7 +759,7 @@ def layout(_search: str = ""):
                 html.Div(id="action-result", style={"marginTop": "8px"}),
             ]),
             panel(3, [
-                html.H2("Step 4 · Digest", className="panel-title"),
+                html.H2("Step 4 · Summary", className="panel-title"),
                 html.Div(id="digest-view"),
             ]),
         ]),
@@ -870,7 +895,7 @@ def register(app):
                 html.Button("Change with the assistant", id="edit-profile", className="btn",
                             title="Open the topic profile assistant to change this profile in plain words")]
         return (*kids, *classes, *styles, head, plan_editor(p, plan, ps), not has_plan, not has_plan, not has_plan,
-                not has_plan, "Make a new plan" if has_plan else "Make a plan", schedule_view(p, ps),
+                not has_plan, "Replace with a new AI plan" if has_plan else "Make a plan", schedule_view(p, ps),
                 "Turn schedule off" if p.schedule_on else "Turn schedule on", ps != "approved", ps != "approved",
                 digest_view(p), False)
 

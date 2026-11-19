@@ -62,3 +62,25 @@ def test_check_view_flags_unsaved_edits():
     assert "Unsaved changes" not in text(_check_view(BASE, BASE))
     assert "Unsaved changes" in text(_check_view(BASE + "notify: a@b.c\n", BASE))
     assert "Unsaved changes" not in text(_check_view(BASE, ""))  # a new profile's draft has nothing saved to compare
+
+
+def test_summaries_are_marked_by_outcome(isolated):
+    from datetime import datetime, timedelta
+
+    from horizonscan.schemas import Digest
+    from horizonscan.storage import get_storage
+    from horizonscan.web.pages.profiles import digest_view
+
+    p = profile_check(BASE).profile
+    save_profile(p)
+    st = get_storage()
+    t = datetime(2026, 11, 19, 9)
+    st.put(Digest(digest_id="d-ok", run_id="r1", profile_id=p.id, status="delivered", summary="Two new agents.",
+                  created_at=t))
+    st.put(Digest(digest_id="d-bad", run_id="r2", profile_id=p.id, status="failed", summary="Harvest failed.",
+                  created_at=t + timedelta(hours=1)))
+    rows = digest_view(p).children
+    assert [r.className for r in rows] == ["digest-row bad", "digest-row ok"]  # newest first
+    badges = [r.children[0] for r in rows]
+    assert [b.className for b in badges] == ["digest-badge bad", "digest-badge ok"]
+    assert [b.children[1] for b in badges] == ["Failed", "Delivered"]
