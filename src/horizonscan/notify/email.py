@@ -36,7 +36,7 @@ def compose(profile_name: str, run: Run, digest: Digest | None, storage: Storage
     status = digest.status if digest and digest.status != "rejected" else run.status
     outcome = OUTCOME.get(status, status)
     subject = f"[HorizonScan] {profile_name}: {outcome}"
-    lines = [f"Profile: {profile_name}", f"Run: {run.run_id}", f"Outcome: {outcome}", ""]
+    lines = [f"Topic profile: {profile_name}", f"Run: {run.run_id}", f"Outcome: {outcome}", ""]
     alerts = alerts_for(run.run_id, storage)
     if status == "delivered" and digest:
         lines += ["Executive summary:", digest.summary or "(none)", "", "Themes:"]

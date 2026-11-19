@@ -27,12 +27,12 @@ def profile_check(text_or_data: str | dict) -> CheckResult:
     except yaml.YAMLError as exc:
         return CheckResult(False, None, [f"not valid YAML: {exc}"])
     if not isinstance(data, dict):
-        return CheckResult(False, None, ["a profile must be a YAML mapping"])
+        return CheckResult(False, None, ["a topic profile must be a YAML mapping"])
     errors = []
     if not data.get("scope"):
-        errors.append("scope: a profile must name a scope")
+        errors.append("scope: a topic profile must name a scope")
     if data.get("window_days") in (None, ""):
-        errors.append("window_days: a profile must set a time window")
+        errors.append("window_days: a topic profile must set a time window")
     data.pop("fingerprint", None)
     try:
         profile = Profile.model_validate(data)

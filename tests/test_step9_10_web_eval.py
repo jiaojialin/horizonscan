@@ -384,6 +384,37 @@ def test_sidebar_order_names_and_old_links():
     """Summary first, Settings last (at the bottom); older /digests and /setup links still open the right page."""
     from horizonscan.web.app import ALIASES, PAGES
 
-    assert [name for _, name, _ in PAGES] == ["Summary", "Profiles", "Review", "Runs", "Evaluation", "Settings"]
+    assert [name for _, name, _ in PAGES] == ["Summary", "Topic Profiles", "Review", "Runs", "Evaluation", "Settings"]
     assert PAGES[0][0] == "/" and PAGES[-1][0] == "/settings"
     assert ALIASES["/digests"] == "/" and ALIASES["/setup"] == "/settings"
+
+
+def test_summary_lists_only_topic_profiles_with_a_summary(keys):
+    from datetime import datetime, timedelta, timezone
+
+    from helpers import make_profile
+
+    from horizonscan.profiles import save_profile
+    from horizonscan.schemas import Digest
+    from horizonscan.storage import get_storage
+    from horizonscan.web.pages import digests
+
+    a = make_profile(id="has-two", name="Has two")
+    b = make_profile(id="has-none", name="Has none")
+    c = make_profile(id="has-one", name="Has one")
+    for p in (a, b, c):
+        save_profile(p, overwrite=True)
+    now = datetime.now(timezone.utc)
+    st = get_storage()
+    st.put(Digest(profile_id="has-two", run_id="r1", created_at=now - timedelta(days=2)))
+    st.put(Digest(profile_id="has-two", run_id="r2", created_at=now - timedelta(days=1)))
+    st.put(Digest(profile_id="has-one", run_id="r3", created_at=now))
+    assert [p.id for p in digests._profiles_with_digests()] == ["has-one", "has-two"]  # newest summary first
+    page = str(digests.layout(""))
+    assert "Has two" in page and "Has one" in page and "Has none" not in page
+
+
+def test_summary_without_any_summary_says_how_to_get_one(keys):
+    from horizonscan.web.pages import digests
+
+    assert "No summaries yet" in str(digests.layout(""))

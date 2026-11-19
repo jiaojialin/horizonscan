@@ -107,7 +107,7 @@ label { font-size: .8rem; color: var(--muted); display: block; margin: 10px 0 4p
 .status-delivered { color: var(--ok); } .status-held_for_review, .status-fallback { color: var(--warn); }
 .status-failed, .status-rejected { color: var(--bad); } .status-running, .status-queued { color: var(--accent); }
 
-/* A small segmented switch, used for "Profile assistant | Form" (Dash Tabs with parent_className="seg") */
+/* A small segmented switch, used for "Topic profile assistant | Form" (Dash Tabs with parent_className="seg") */
 html body .seg .tab-container { display: inline-flex !important; width: fit-content !important; gap: 2px; padding: 3px; margin: 4px 0 2px;
   background: var(--chip); border: 1px solid var(--line); border-radius: 8px; border-bottom: 1px solid var(--line); }
 html body .seg .tab { flex: none !important; width: auto !important; padding: 5px 14px; border: none !important; border-radius: 6px; background: transparent;

@@ -13,7 +13,7 @@ from ...config import key_status, missing_required_keys, save_secrets, store_lab
 
 STEPS = [
     {"name": "ANTHROPIC_API_KEY", "title": "Anthropic API key", "what": "Claude runs every agent: the planner, the "
-     "Thought Generator, the Critic and the profile assistant.", "where": "https://console.anthropic.com/settings/keys",
+     "Thought Generator, the Critic and the topic profile assistant.", "where": "https://console.anthropic.com/settings/keys",
      "where_label": "console.anthropic.com → API keys", "hint": "starts with sk-ant-"},
     {"name": "GEMINI_API_KEY", "title": "Gemini API key", "what": "Gemini embeds what HorizonScan reads, so it can find "
      "and group related items.", "where": "https://aistudio.google.com/apikey",
@@ -92,7 +92,7 @@ def wizard(note=None):
         steps.insert(0, html.Div(className="notice", children=note))
     if current is None:
         steps.append(html.Div(className="wz-done", children=[
-            html.P("You're all set. Next, make your first profile: tell HorizonScan what to watch.", className="muted"),
+            html.P("You're all set. Next, make your first topic profile: tell HorizonScan what to watch.", className="muted"),
             html.Button("Continue to Profiles", id="wz-continue", className="btn primary")]))
     return steps
 
