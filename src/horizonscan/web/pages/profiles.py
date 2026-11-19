@@ -421,15 +421,35 @@ def schedule_view(p, ps: str):
     nxt = next_due(p, st) if p.schedule_on else None
     busy = active_run(p.id, st)
     return html.Div([
+        html.Div(className="row", children=[
+            html.Span("Runs", className="muted"),
+            dcc.RadioItems(id="cadence-pick", className="seg-radio", inline=True, value=p.cadence.value,
+                           options=[{"label": "Daily", "value": "daily"}, {"label": "Weekly", "value": "weekly"}])]),
         html.P(["Schedule: ", html.B("on" if p.schedule_on else "off", className="ok" if p.schedule_on else "muted"),
                 f" · {p.cadence.value}" + (f" · next run {_fmt(nxt) if nxt else 'now'}" if p.schedule_on else "")]),
         html.P(["Last run: ", _fmt(runs[-1].started_at) + f" ({runs[-1].status})" if runs else "never",
                 " · ", dcc.Link("all runs", href="/runs")]),
         html.P(f"A run is {busy.status} now." if busy else "", className="warn") if busy else None,
         resume_offer(runs[-1] if runs else None, busy, st),
-        html.P("The schedule runs the topic profile every day or week (change the cadence in the topic profile). Run now starts "
-               "one run straight away; it waits if a run is already going.", className="muted"),
+        html.P("With the schedule on, HorizonScan runs this topic profile daily or weekly, as picked above, while the "
+               "app is open; changing it keeps the approved plan. Run now starts one run straight away; it waits if a "
+               "run is already going.", className="muted"),
     ])
+
+
+def cadence_picked(pid, cadence, tick):
+    """Save a new cadence. The switch is redrawn with the saved value, which also fires this: then nothing changes."""
+    from ...profiles import set_cadence
+
+    if not pid or cadence not in ("daily", "weekly"):
+        return no_update, no_update
+    try:
+        if load_profile(pid).cadence.value == cadence:
+            return no_update, no_update
+        set_cadence(pid, cadence)
+    except (FileNotFoundError, ValueError) as exc:
+        return html.Span(str(exc), className="bad"), no_update
+    return html.Span(f"Cadence set to {cadence}.", className="ok"), (tick or 0) + 1
 
 
 def resume_offer(last, busy, st):
@@ -896,6 +916,12 @@ def register(app):
             return msg, tick + 1, profile_table(), started
         except (FileNotFoundError, ValueError) as exc:
             return html.Span(str(exc), className="bad"), no_update, no_update, no_update
+
+    @app.callback(Output("action-result", "children", allow_duplicate=True), Output("tick", "data", allow_duplicate=True),
+                  Input("cadence-pick", "value"), State("pick-profile", "value"), State("tick", "data"),
+                  prevent_initial_call=True)
+    def pick_cadence(cadence, pid, tick):
+        return cadence_picked(pid, cadence, tick)
 
     @app.callback(Output("action-result", "children", allow_duplicate=True),
                   Output("tick", "data", allow_duplicate=True), Output("run-started", "data", allow_duplicate=True),

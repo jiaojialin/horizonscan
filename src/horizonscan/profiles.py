@@ -8,7 +8,7 @@ import yaml
 from pydantic import ValidationError
 
 from .config import profiles_dir
-from .schemas import Profile
+from .schemas import Cadence, Profile
 
 EXAMPLE_ID = "example"
 
@@ -92,6 +92,14 @@ def save_profile(profile: Profile, overwrite: bool = False, directory: Path | No
         raise FileExistsError(f"{path.name} already exists")
     path.write_text(to_yaml(profile), encoding="utf-8")
     return path
+
+
+def set_cadence(profile_id: str, cadence: str, directory: Path | None = None) -> Profile:
+    """How often the schedule runs it. Not part of the fingerprint, so the approved plan stays approved."""
+    profile = load_profile(profile_id, directory)
+    profile.cadence = Cadence(cadence)
+    save_profile(profile, overwrite=True, directory=directory)
+    return profile
 
 
 def set_schedule(profile_id: str, on: bool, directory: Path | None = None) -> Profile:

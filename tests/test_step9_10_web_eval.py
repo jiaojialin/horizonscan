@@ -418,3 +418,21 @@ def test_summary_without_any_summary_says_how_to_get_one(keys):
     from horizonscan.web.pages import digests
 
     assert "No summaries yet" in str(digests.layout(""))
+
+
+def test_cadence_can_be_changed_in_step_3_and_keeps_the_plan(keys):
+    from helpers import approve, make_profile
+
+    from horizonscan.profiles import load_profile
+    from horizonscan.retrieval.search_plan import plan_status
+    from horizonscan.web.pages import profiles as page
+
+    p = make_profile()
+    approve(p)
+    assert plan_status(load_profile(p.id)) == "approved" and load_profile(p.id).cadence.value == "weekly"
+    assert "cadence-pick" in str(page.schedule_view(load_profile(p.id), "approved"))
+    msg, tick = page.cadence_picked(p.id, "daily", 3)
+    assert "daily" in str(msg) and tick == 4
+    after = load_profile(p.id)
+    assert after.cadence.value == "daily" and plan_status(after) == "approved"  # the plan stays approved
+    assert page.cadence_picked(p.id, "daily", 4) == (page.no_update, page.no_update)  # redraw with same value: no-op
