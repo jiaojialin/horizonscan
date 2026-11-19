@@ -442,6 +442,20 @@ class GitHubClient(SourceClient):
 # ---------------------------------------------------------------- OpenReview
 
 
+def _openreview_authors(raw) -> list[str]:
+    """Author names from a note: usually strings, but some venues store {"fullname": ..., "username": ...} dicts."""
+    if isinstance(raw, (str, dict)):
+        raw = [raw]
+    names = []
+    for a in raw or []:
+        if isinstance(a, dict):
+            a = a.get("fullname") or a.get("name") or a.get("username") or ""
+        name = str(a).strip() if a is not None else ""
+        if name:
+            names.append(name)
+    return names[:20]
+
+
 class OpenReviewClient(SourceClient):
     name = "openreview"
     BASE = "https://api2.openreview.net"
@@ -468,24 +482,30 @@ class OpenReviewClient(SourceClient):
                 content = n.content or {}
                 val = lambda k: (content.get(k) or {}).get("value") if isinstance(content.get(k), dict) else content.get(k)  # noqa: E731
                 title = val("title")
-                if not title:
+                if not isinstance(title, str) or not title.strip():
                     continue
                 submitted = parse_dt(getattr(n, "cdate", None))
                 decided = parse_dt(getattr(n, "pdate", None))
                 if not (ctx.in_window(submitted) or ctx.in_window(decided)):
                     continue
                 published = submitted if ctx.in_window(submitted) else decided
-                abstract = val("abstract") or ""
+                abstract = val("abstract")
+                abstract = abstract if isinstance(abstract, str) else ""
                 if ctx.excluded(title + abstract):
                     continue
                 forum = getattr(n, "forum", None) or n.id
-                items.setdefault(forum, Item(
-                    item_id=f"openreview:{forum}", source="openreview", source_type="paper",
-                    url=f"https://openreview.net/forum?id={forum}", title=title,
-                    authors=list(val("authors") or [])[:20], published_at=published, summary=abstract,
-                    run_id=ctx.run_id, feed="openreview", parse_method="api",
-                    extra={"venue": val("venue"), "venueid": val("venueid")},
-                ))
+                if forum in items:
+                    continue
+                try:
+                    items[forum] = Item(
+                        item_id=f"openreview:{forum}", source="openreview", source_type="paper",
+                        url=f"https://openreview.net/forum?id={forum}", title=title,
+                        authors=_openreview_authors(val("authors")), published_at=published, summary=abstract,
+                        run_id=ctx.run_id, feed="openreview", parse_method="api",
+                        extra={"venue": val("venue"), "venueid": val("venueid")},
+                    )
+                except ValueError as exc:  # one odd note (pydantic ValidationError) must not fail the source
+                    log.warning("openreview: skipping note %s: %s", forum, str(exc).splitlines()[0])
         return list(items.values())[: ctx.max_items]
 
 
