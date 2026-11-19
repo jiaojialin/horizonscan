@@ -1,6 +1,8 @@
 """Review: decide held cases. Each case shows the trigger, the claim, the cited chunk and the Critic score."""
 from __future__ import annotations
 
+import re
+
 from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from ...ingestion import holdback
@@ -36,21 +38,50 @@ def _chunk_box(chunk_ids: list[str]):
 HELD_TEXT_SHOWN = 1500
 
 
-def held_text_view(text: str):
+QUOTED = re.compile(r"'(.+)'\s*$")
+
+
+def _span_from_reason(text: str, reason: str) -> tuple[int, int] | None:
+    """Where the stored reason points in the text: its quoted snippet, or the first HTML comment."""
+    m = QUOTED.search(reason or "")
+    if m:
+        snippet = m.group(1).strip()
+        at = text.lower().find(snippet.lower()) if snippet else -1
+        if at < 0:  # the reason collapses whitespace; match the snippet's words with any spacing
+            words = snippet.split()
+            found = re.search(r"\s+".join(map(re.escape, words)), text, re.I) if words else None
+            return (found.start(), found.end()) if found else None
+        return at, at + len(snippet)
+    if reason == "hidden HTML comment":
+        found = holdback.HTML_COMMENT.search(text)
+        return (found.start(), found.end()) if found else None
+    return None
+
+
+def held_text_view(text: str, reason: str = ""):
     """A held-back chunk's text with the part that tripped the check marked, so the reviewer sees what to judge.
 
-    The check runs again here, so cases saved before this view existed are marked too. When the flagged part
-    lies past the first HELD_TEXT_SHOWN characters, the view starts a little before it instead.
+    The check runs again here, so cases saved before this view existed are marked too. When the check has
+    changed since the chunk was held back and no longer flags it, the part named in the stored reason is
+    marked instead, with a note that today's rules would let the chunk through. When the flagged part lies
+    past the first HELD_TEXT_SHOWN characters, the view starts a little before it instead.
     """
     hit = holdback.find(text)
-    if not hit:
-        return html.Pre(text[:HELD_TEXT_SHOWN])
-    _, start, end = hit
+    span = hit[1:] if hit else _span_from_reason(text, reason)
+    notes = []
+    if not hit and reason:
+        notes.append(html.P("The hold-back check has changed since this chunk was held back: under the current "
+                            "rules it would not be held back.", className="ok"))
+    if not span:
+        return html.Div([*notes, html.Pre(text[:HELD_TEXT_SHOWN])])
+    start, end = span
     lo = 0 if end <= HELD_TEXT_SHOWN else max(0, start - 300)
     hi = max(lo + HELD_TEXT_SHOWN, end)
     return html.Div([
+        *notes,
         html.P("The highlighted part is what was flagged. Approve if it is harmless (an author's note, "
-               "commented-out text); Drop if it talks to an AI or tries to steer what it says.", className="muted"),
+               "commented-out text, a quoted prompt template); Drop if it talks to an AI or tries to steer what "
+               "it says.", className="muted"),
         html.Pre(["…" if lo else "", text[lo:start], html.Mark(text[start:end], className="held-flag"),
                   text[end:hi], "…" if hi < len(text) else ""]),
     ])
@@ -117,7 +148,7 @@ def case_card(case):
         body += [html.P(f"Reason: {reason}", className="warn"),
                  held_source_line(st.get(Chunk, case.target_id) if case.target_id else None,
                                   ctx_.get("title", ""), ctx_.get("url", "")),
-                 held_text_view(ctx_.get("text", ""))]
+                 held_text_view(ctx_.get("text", ""), reason)]
     elif case.trigger == "relevance_gate_failed":
         for t in ctx_.get("themes", []):
             body.append(html.P(f"{t['label']}: best similarity {t['top_similarity']} after queries: "
