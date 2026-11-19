@@ -77,7 +77,7 @@ run:
   label_call_budget: 10
   first_run_window_days: 30
   schedule_check_minutes: 60
-  progress_poll_seconds: 3        # how often the Runs and Evaluation pages refresh while something runs
+  progress_poll_seconds: 1        # how often the Runs and Evaluation pages refresh while something runs
   idle_poll_seconds: 30            # ... and while nothing does
   fallback_top_items: 10
   stale_run_grace_seconds: 120     # a queued run with no worker process after this is marked interrupted
