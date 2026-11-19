@@ -32,6 +32,19 @@ PAGES = [
 ]
 
 
+def build_id(app: dash.Dash) -> str:
+    """A short hash of every callback's outputs, inputs and states: changes when a page's callback list would."""
+    cached = getattr(app, "_hs_build_id", None)
+    if cached is None:
+        import hashlib
+        import json
+
+        shape = sorted(json.dumps([cb.get("output"), cb.get("inputs"), cb.get("state")], sort_keys=True, default=str)
+                       for cb in app._callback_list)
+        cached = app._hs_build_id = hashlib.sha256("\n".join(shape).encode()).hexdigest()[:12]
+    return cached
+
+
 def create_app(start_scheduler: bool = True) -> dash.Dash:
     load_env()
     app = dash.Dash(__name__, title="HorizonScan", suppress_callback_exceptions=True,
@@ -57,6 +70,14 @@ def create_app(start_scheduler: bool = True) -> dash.Dash:
         mod.register(app)
 
     server = app.server
+
+    # Pages from an older version reload themselves (assets/reload_guard.js). A page keeps the callback list it
+    # loaded with; after a restart on new code its updates name callbacks that no longer exist (KeyError,
+    # IndexError on every refresh). Every response carries the version of the callbacks the server has.
+    @server.after_request
+    def stamp_version(response):
+        response.headers["X-HorizonScan-Build"] = build_id(app)
+        return response
 
     @server.route("/report/<run_id>")
     def report(run_id: str):
