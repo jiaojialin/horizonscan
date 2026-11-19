@@ -5,7 +5,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 
 import plotly.graph_objects as go
-from dash import ALL, Input, Output, ctx, dcc, html, no_update
+from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 
 from ... import checkpoint as checkpoints
 from ...observability import activity
@@ -417,10 +417,19 @@ def charts_view():
     ])
 
 
+def poll_ms(busy: bool) -> int:
+    """How often a page refreshes: run.progress_poll_seconds while something runs, run.idle_poll_seconds when not."""
+    cfg = get_config().run
+    return int(float(cfg["progress_poll_seconds"] if busy else cfg.get("idle_poll_seconds", 30)) * 1000)
+
+
+def _busy() -> bool:
+    return any(r.status in ("queued", "running") for r in _runs())
+
+
 def layout(_search: str = ""):
-    poll = int(get_config().run["progress_poll_seconds"]) * 1000
     return html.Div([
-        dcc.Interval(id="runs-poll", interval=poll),
+        dcc.Interval(id="runs-poll", interval=poll_ms(_busy())),
         dcc.Interval(id="runs-tick", interval=250), dcc.Store(id="runs-tick-sink"),
         html.H1("Runs"),
         html.P("Runs take minutes, because HorizonScan trades speed for accuracy. This page refreshes every few "
@@ -434,22 +443,25 @@ def layout(_search: str = ""):
 def register(app):
     app.clientside_callback(TICK_JS, Output("runs-tick-sink", "data"), Input("runs-tick", "n_intervals"))
 
-    @app.callback(Output("runs-live", "children"), Output("runs-history", "children"), Input("runs-poll", "n_intervals"),
-                  prevent_initial_call=True)
+    @app.callback(Output("runs-live", "children"), Output("runs-history", "children"), Output("runs-poll", "interval"),
+                  Input("runs-poll", "n_intervals"), prevent_initial_call=True)
     def poll(_n):
-        return live_view(), history_view()
+        return live_view(), history_view(), poll_ms(_busy())
 
     @app.callback(Output("runs-msg", "children"), Output("runs-live", "children", allow_duplicate=True),
                   Output("runs-history", "children", allow_duplicate=True),
+                  Output("runs-poll", "interval", allow_duplicate=True),
                   Input({"type": "resume-run", "run": ALL, "at": ALL}, "n_clicks"), prevent_initial_call=True)
     def resume(_clicks):
-        return resume_clicked(ctx.triggered_id, ctx.triggered[0]["value"] if ctx.triggered else None)
+        out = resume_clicked(ctx.triggered_id, ctx.triggered[0]["value"] if ctx.triggered else None)
+        return (*out, no_update if out[0] is no_update else poll_ms(_busy()))  # a resumed run: refresh fast again
 
-    @app.callback(Output("runs-charts", "children"), Input("runs-poll", "n_intervals"), prevent_initial_call=True)
-    def charts(n):
-        from dash import no_update
-
-        return charts_view() if n and n % 5 == 0 else no_update
+    @app.callback(Output("runs-charts", "children"), Input("runs-poll", "n_intervals"), State("runs-poll", "interval"),
+                  prevent_initial_call=True)
+    def charts(n, interval):
+        # Charts change only when a run ends: redraw every 5th refresh while busy, and on every (slow) idle one.
+        idle = (interval or 0) >= poll_ms(False)
+        return charts_view() if n and (idle or n % 5 == 0) else no_update
 
 
 def resume_clicked(trig, clicks):
