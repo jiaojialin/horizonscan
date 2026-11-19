@@ -121,3 +121,15 @@ def src_window():
 
     end = datetime(2026, 11, 19, tzinfo=timezone.utc)
     return end - timedelta(days=30), end
+
+
+def test_saving_a_new_profile_keeps_its_message_when_it_is_picked(isolated):
+    from dash import no_update
+
+    from horizonscan.web.pages.profiles import picked_editor
+
+    save_profile(profile_check(BASE).profile)
+    text, saved, overwrite, assist, msg, just = picked_editor("ed1", "ed1")  # Save picked what it just saved
+    assert text == saved and "id: ed1" in text and msg is no_update and just is None
+    assert picked_editor("ed1", None)[4] == ""  # any other pick clears the old message
+    assert picked_editor(None, None)[:2] == ("", "")

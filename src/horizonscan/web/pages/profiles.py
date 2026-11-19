@@ -731,6 +731,7 @@ def layout(_search: str = ""):
                     dcc.Tab(label="Form", value="form", children=[form_fields()]),
                 ])]),
                 dcc.Store(id="draft-saved", data=""),  # the picked profile's YAML as saved, to spot unsaved edits
+                dcc.Store(id="just-saved", data=None),  # the id Save just picked, so picking it keeps the message
                 dcc.Store(id="assist-open", data=False),  # the assistant chat is open for the picked profile
                 html.H3("Draft (YAML)", id="draft-title"),
                 html.P(id="draft-hint", className="muted", style={"margin": "0 0 6px"}),
@@ -820,6 +821,15 @@ def save_outcome(text: str | None, overwrite, picked: str | None):
                          className="warn"), None
     save_profile(res.profile, overwrite=True)
     return html.Span(f"Saved {path.name}. Next: step 2, the plan.", className="ok"), res
+
+
+def picked_editor(pid: str | None, just_saved: str | None):
+    """(YAML box, saved YAML, overwrite tick, assistant open, save message, just-saved) after a profile is picked."""
+    msg = no_update if pid and pid == just_saved else ""
+    if pid and pid in {p.id for p in list_profiles()[0]}:
+        text = to_yaml(load_profile(pid))
+        return text, text, ["yes"], False, msg, None
+    return "", "", [], False, msg, None
 
 
 def editor_mode(pid: str | None, assist: bool):
@@ -1220,13 +1230,14 @@ def register(app):
     @app.callback(Output("draft-yaml", "value", allow_duplicate=True), Output("draft-saved", "data"),
                   Output("overwrite", "value", allow_duplicate=True), Output("assist-open", "data"),
                   Output("save-draft-result", "children", allow_duplicate=True),
-                  Input("pick-profile", "value"), prevent_initial_call=True)
-    def load_picked(pid):
-        """Picking a profile puts its YAML in the box, ready to edit; no profile clears the box for a new one."""
-        if pid and pid in {p.id for p in list_profiles()[0]}:
-            text = to_yaml(load_profile(pid))
-            return text, text, ["yes"], False, ""
-        return "", "", [], False, ""
+                  Output("just-saved", "data", allow_duplicate=True),
+                  Input("pick-profile", "value"), State("just-saved", "data"), prevent_initial_call=True)
+    def load_picked(pid, just_saved):
+        """Picking a profile puts its YAML in the box, ready to edit; no profile clears the box for a new one.
+
+        The last save message is cleared, except when Save itself picked the profile it just saved (once).
+        """
+        return picked_editor(pid, just_saved)
 
     @app.callback(Output("new-profile-tools", "style"), Output("draft-title", "children"),
                   Output("draft-hint", "children"), Output("overwrite-wrap", "style"),
@@ -1258,12 +1269,12 @@ def register(app):
     @app.callback(Output("save-draft-result", "children"), Output("profile-table", "children", allow_duplicate=True),
                   Output("pick-profile", "options"), Output("pick-profile", "value"),
                   Output("draft-yaml", "value", allow_duplicate=True), Output("draft-saved", "data", allow_duplicate=True),
-                  Output("tick", "data", allow_duplicate=True),
+                  Output("tick", "data", allow_duplicate=True), Output("just-saved", "data"),
                   Input("save-draft", "n_clicks"), State("draft-yaml", "value"), State("overwrite", "value"),
                   State("pick-profile", "value"), State("tick", "data"), prevent_initial_call=True)
     def save(_n, text, overwrite, picked, tick):
         msg, res = save_outcome(text, overwrite, picked)
         if res is None:
-            return msg, no_update, no_update, no_update, no_update, no_update, no_update
+            return msg, no_update, no_update, no_update, no_update, no_update, no_update, no_update
         saved = to_yaml(res.profile)
-        return msg, profile_table(), _profile_options(), res.profile.id, saved, saved, (tick or 0) + 1
+        return msg, profile_table(), _profile_options(), res.profile.id, saved, saved, (tick or 0) + 1, res.profile.id
