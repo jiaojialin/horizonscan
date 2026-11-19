@@ -141,6 +141,46 @@ def set_schedule(profile_id: str, on: bool, directory: Path | None = None) -> Pr
     return profile
 
 
+def clone_id(profile_id: str, directory: Path | None = None) -> str:
+    """A free id for a copy: <id>-copy, then <id>-copy-2, -copy-3, ... (kept within the 63-character limit)."""
+    for n in range(1, 1000):
+        tail = "-copy" if n == 1 else f"-copy-{n}"
+        candidate = profile_id[:63 - len(tail)].rstrip("-") + tail
+        if not profile_path(candidate, directory).exists():
+            return candidate
+    raise ValueError(f"no free id for a copy of {profile_id}")
+
+
+def clone_profile(profile_id: str, storage=None, directory: Path | None = None):
+    """Copy a topic profile and its current plan; runs, summaries and ratings stay with the original.
+
+    The copy gets a new id (clone_id) and "(copy)" after its name, and its schedule starts off. The plan is
+    copied only when it still matches the profile (approved, or waiting for approval); the copy waits for your
+    approval, since approving is a decision about the new profile. Returns (profile, plan or None).
+    """
+    from .retrieval.search_plan import approved_plan, latest_plan
+    from .schemas import SearchPlan, new_id, now
+    from .storage import get_storage
+
+    st = storage or get_storage()
+    src = load_profile(profile_id, directory)
+    data = src.model_dump(mode="json", exclude={"fingerprint"})
+    data.update(id=clone_id(src.id, directory), name=f"{src.name} (copy)", schedule_on=False)
+    copy = Profile.model_validate(data)
+    save_profile(copy, directory=directory)
+    plan = approved_plan(src, st)
+    if plan is None:
+        latest = latest_plan(src.id, st)
+        plan = latest if latest and latest.status == "draft" and latest.fingerprint == src.fingerprint else None
+    if plan is None:
+        return copy, None
+    cloned = SearchPlan.model_validate({
+        **plan.model_dump(mode="json"), "plan_id": new_id("plan"), "profile_id": copy.id,
+        "fingerprint": copy.fingerprint, "status": "draft", "created_at": now().isoformat(), "approved_at": None})
+    st.put(cloned)
+    return copy, cloned
+
+
 def delete_profile(profile_id: str, storage=None, directory: Path | None = None) -> dict[str, int]:
     """Delete a topic profile: its YAML file, plans, runs, summaries, ratings and dry run results.
 

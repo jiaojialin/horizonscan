@@ -41,12 +41,9 @@ def test_save_edits_to_a_picked_profile_in_place(isolated):
     msg, res = save_outcome(edited.replace("scope: agents", "scope: ''"), [], "ed1")
     assert res is None and load_profile("ed1").name == "Edited"
 
-    # Changing the id saves a new profile and leaves the picked one alone; an id that is taken is refused.
-    msg, res = save_outcome(edited.replace("id: ed1", "id: ed2"), [], "ed1")
-    assert res and profile_path("ed2").exists() and profile_path("ed1").exists()
-    assert "ed1 is unchanged" in str(msg.children)
+    # Editing never makes a new profile: a changed id is refused, pointing to Clone.
     msg, res = save_outcome(edited.replace("id: ed1", "id: ed2"), ["yes"], "ed1")
-    assert res is None and "already exists" in str(msg.children)
+    assert res is None and not profile_path("ed2").exists() and "Clone" in str(msg.children)
 
 
 def test_check_view_flags_unsaved_edits():
@@ -84,3 +81,43 @@ def test_summaries_are_marked_by_outcome(isolated):
     badges = [r.children[0] for r in rows]
     assert [b.className for b in badges] == ["digest-badge bad", "digest-badge ok"]
     assert [b.children[1] for b in badges] == ["Failed", "Delivered"]
+
+
+def test_clone_copies_the_profile_and_its_plan_but_not_runs(isolated):
+    from horizonscan.profiles import clone_profile
+    from horizonscan.retrieval.search_plan import decide, latest_plan, make_plan, plan_status
+    from horizonscan.schemas import Digest, Run
+    from horizonscan.storage import get_storage
+
+    src = profile_check(BASE + "include: [agent memory]\nschedule_on: true\n").profile
+    save_profile(src)
+    plan = make_plan(src, use_llm=False)
+    decide(plan.plan_id, approve=True)
+    st = get_storage()
+    st.put(Run(profile_id=src.id, window_start=src_window()[0], window_end=src_window()[1]))
+    st.put(Digest(run_id="r1", profile_id=src.id, summary="old"))
+
+    copy, cplan = clone_profile(src.id)
+    assert copy.id == "ed1-copy" and copy.name == "Editor test (copy)" and copy.schedule_on is False
+    assert copy.include == src.include and copy.sources == src.sources
+    assert cplan and cplan.profile_id == copy.id and cplan.fingerprint == copy.fingerprint
+    assert [q.model_dump() for q in cplan.queries] == [q.model_dump() for q in plan.queries]
+    assert plan_status(load_profile(copy.id)) == "needs approval"  # approving is a decision about the new profile
+    assert plan_status(load_profile(src.id)) == "approved" and latest_plan(src.id).plan_id == plan.plan_id
+    assert st.find(Run, profile_id=copy.id) == [] and st.find(Digest, profile_id=copy.id) == []
+    assert clone_profile(src.id)[0].id == "ed1-copy-2"  # a second copy gets the next free id
+
+
+def test_clone_without_a_current_plan(isolated):
+    from horizonscan.profiles import clone_profile
+
+    save_profile(profile_check(BASE).profile)
+    copy, plan = clone_profile("ed1")
+    assert plan is None and profile_path(copy.id).exists()
+
+
+def src_window():
+    from datetime import datetime, timedelta, timezone
+
+    end = datetime(2026, 11, 19, tzinfo=timezone.utc)
+    return end - timedelta(days=30), end

@@ -500,6 +500,24 @@ def delete_question(p, st=None):
                style={"margin": "6px 0 0"})])
 
 
+def clone_clicked(n, pid, tick):
+    """(message, table, picker options, picked, tick) after Clone: the copy is picked, ready to change."""
+    from ...profiles import clone_profile
+
+    if not n or not pid:
+        return no_update, no_update, no_update, no_update, no_update
+    try:
+        copy, plan = clone_profile(pid)
+    except (FileNotFoundError, ValueError) as exc:
+        return html.Span(str(exc), className="bad"), no_update, no_update, no_update, no_update
+    plan_note = ("Its plan was copied and waits for your approval in step 2." if plan else
+                 "The original has no current plan, so the copy needs one: step 2, Make a plan.")
+    msg = html.Span([f"Cloned {pid} as ", html.B(copy.name), f" ({copy.id}). {plan_note} Runs and summaries "
+                     "were not copied, and its schedule is off. Change its name, scope or terms in step 1."],
+                    className="ok")
+    return msg, profile_table(), _profile_options(), copy.id, (tick or 0) + 1
+
+
 def delete_confirmed(n, pid, tick):
     """(confirm style, message, table, picker options, picked, tick) after Delete in the confirmation."""
     from ...profiles import delete_profile
@@ -678,6 +696,9 @@ def layout(_search: str = ""):
                 dcc.Dropdown(id="pick-profile", options=_profile_options(), placeholder="Pick a topic profile",
                              className="grow"),
                 html.Button("New topic profile", id="new-profile", className="btn"),
+                html.Button("Clone", id="clone-profile", className="btn", disabled=True,
+                            title="Copy the picked topic profile and its plan to a new one (not its runs or "
+                                  "summaries); the copy's schedule starts off"),
                 html.Button("Delete", id="delete-profile", className="btn danger", disabled=True,
                             title="Delete the picked topic profile (asks first)")]),
             html.Div(id="delete-confirm", className="confirm danger", style={"display": "none"}, children=[
@@ -786,18 +807,19 @@ def save_outcome(text: str | None, overwrite, picked: str | None):
     if not res.ok:
         return html.Span("Not saved: the YAML fails topic profile check (see above).", className="bad"), None
     new_id, path = res.profile.id, profile_path(res.profile.id)
-    if picked and new_id == picked:
+    if picked:  # editing the picked profile: it stays this profile
+        if new_id != picked:
+            return html.Span(f"Not saved: the id can't change here (it is {picked}'s file name, and its plan, runs "
+                             f"and summaries are filed under it). Set it back to {picked}. To make a new topic "
+                             "profile from this one, use Clone at the top.", className="warn"), None
         save_profile(res.profile, overwrite=True)
         return html.Span(f"Saved {path.name}. If the profile changed, step 2 shows whether the plan needs approving "
                          "again.", className="ok"), res
-    if path.exists() and (picked or "yes" not in (overwrite or [])):
-        hint = (f"The id changed from {picked} to {new_id}, and {path.name} already exists. Change the id back, "
-                "or pick a new one." if picked else
-                f"{path.name} already exists. Tick 'overwrite the existing file' to replace it.")
-        return html.Span(hint, className="warn"), None
+    if path.exists() and "yes" not in (overwrite or []):
+        return html.Span(f"{path.name} already exists. Tick 'overwrite the existing file' to replace it.",
+                         className="warn"), None
     save_profile(res.profile, overwrite=True)
-    kept = f" {picked} is unchanged." if picked else ""
-    return html.Span(f"Saved {path.name} as a new topic profile.{kept} Next: step 2, the plan.", className="ok"), res
+    return html.Span(f"Saved {path.name}. Next: step 2, the plan.", className="ok"), res
 
 
 def editor_mode(pid: str | None, assist: bool):
@@ -809,7 +831,8 @@ def editor_mode(pid: str | None, assist: bool):
         return ({}, "Draft (YAML)", "The assistant or the form fills this in; you can also type or paste YAML. "
                 "Nothing is saved until you click Save.", {}, "Save topic profile")
     hint = ("Edit the YAML here and click Save changes. The check below runs as you type. "
-            "Or click Change with the assistant to describe the change in plain words.")
+            "Or click Change with the assistant to describe the change in plain words. "
+            "To start a new topic profile from this one, use Clone at the top.")
     if assist:
         hint = "The assistant updates the YAML below as you chat. Nothing is saved until you click Save changes."
     return ({} if assist else {"display": "none"}, "Topic profile (YAML)", hint, {"display": "none"}, "Save changes")
@@ -870,7 +893,8 @@ def register(app):
                   Output("dry-run-all", "disabled"), Output("make-plan", "children"),
                   Output("schedule-view", "children"), Output("toggle-schedule", "children"),
                   Output("toggle-schedule", "disabled"), Output("run-now", "disabled"), Output("digest-view", "children"),
-                  Output("delete-profile", "disabled"), Input("step", "data"), Input("pick-profile", "value"), Input("tick", "data"))
+                  Output("delete-profile", "disabled"), Output("clone-profile", "disabled"),
+                  Input("step", "data"), Input("pick-profile", "value"), Input("tick", "data"))
     def render(step, pid, _tick):
         """Draw the strip and open one panel: the clicked step, or the picked profile's next step."""
         valid = pid in {p.id for p in list_profiles()[0]}
@@ -886,7 +910,7 @@ def register(app):
             head = html.P("Making a new topic profile. Pick one above to work on it instead.", className="muted")
             return (*kids, *classes, *styles, head, plan_view(None), True, True, True, True, "Make a plan",
                     html.P("Pick a topic profile first.", className="muted"), "Turn schedule on", True, True,
-                    html.P("Pick a topic profile first.", className="muted"), True)
+                    html.P("Pick a topic profile first.", className="muted"), True, True)
         p = load_profile(pid)
         ps = plan_status(p)
         plan = latest_plan(pid)
@@ -897,7 +921,7 @@ def register(app):
         return (*kids, *classes, *styles, head, plan_editor(p, plan, ps), not has_plan, not has_plan, not has_plan,
                 not has_plan, "Replace with a new AI plan" if has_plan else "Make a plan", schedule_view(p, ps),
                 "Turn schedule off" if p.schedule_on else "Turn schedule on", ps != "approved", ps != "approved",
-                digest_view(p), False)
+                digest_view(p), False, False)
 
     @app.callback(Output("pick-profile", "value", allow_duplicate=True),
                   Input({"type": "profile-row", "id": ALL}, "n_clicks"), prevent_initial_call=True)
@@ -1089,6 +1113,15 @@ def register(app):
                   prevent_initial_call=True)
     def do_delete(n, pid, tick):
         return delete_confirmed(n, pid, tick)
+
+    @app.callback(Output("plan-result", "children", allow_duplicate=True),
+                  Output("profile-table", "children", allow_duplicate=True),
+                  Output("pick-profile", "options", allow_duplicate=True),
+                  Output("pick-profile", "value", allow_duplicate=True), Output("tick", "data", allow_duplicate=True),
+                  Input("clone-profile", "n_clicks"), State("pick-profile", "value"), State("tick", "data"),
+                  prevent_initial_call=True)
+    def do_clone(n, pid, tick):
+        return clone_clicked(n, pid, tick)
 
     @app.callback(Output("action-result", "children", allow_duplicate=True),
                   Output("tick", "data", allow_duplicate=True), Output("run-started", "data", allow_duplicate=True),
