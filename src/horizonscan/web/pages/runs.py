@@ -1,4 +1,4 @@
-"""Runs: the running run stage by stage, past runs with status and alerts, telemetry charts, run reports."""
+"""Runs: the running run stage by stage, past runs with status and alerts, metrics charts, run reports."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -8,6 +8,7 @@ import plotly.graph_objects as go
 from dash import ALL, Input, Output, ctx, dcc, html, no_update
 
 from ... import checkpoint as checkpoints
+from ...observability import activity
 from ...config import get_config
 from ...schemas import Alert, ReviewCase, Run, TraceRecord
 from ...storage import get_storage
@@ -94,7 +95,7 @@ def stage_timeline(run: Run, storage=None) -> list[dict]:
         begin = starts[stage]
         nxt = [starts[s] for s in FLOW[i + 1:] if s in starts]
         finish = nxt[0] if nxt else end_of_run
-        node["seconds"] = max(0, int((finish - begin).total_seconds()))
+        node["seconds"] = max(0.0, (finish - begin).total_seconds())
         calls = [t for t in traces if t.model and begin <= t.created_at < finish]
         node["llm_calls"] = len(calls)
         for t in calls:
@@ -119,20 +120,103 @@ STATE_TEXT = {"done": "done", "current": "running now", "failed": "failed", "sto
               "skipped": "not run", "waiting": "waiting"}
 
 
-def _dur(seconds: int | None) -> str:
+def _dur(seconds: float | None) -> str:
+    """Under a second with two decimals (0.02s), then whole seconds (12s), then minutes (3m 05s)."""
     if seconds is None:
         return ""
-    return f"{seconds // 60}m {seconds % 60:02d}s" if seconds >= 60 else f"{seconds}s"
+    if seconds < 1:
+        return "<0.01s" if seconds < 0.005 else f"{seconds:.2f}s"
+    s = int(seconds)
+    return f"{s // 60}m {s % 60:02d}s" if s >= 60 else f"{s}s"
+
+
+def live_secs(seconds: float, suffix: str = ""):
+    """A duration the browser keeps counting up every second between the page's refreshes (see TICK_JS)."""
+    # The exact seconds go to the browser, so its count lines up with the next refresh; it shows whole seconds.
+    return html.Span(_dur(seconds) + suffix, className="live-secs",
+                     **{"data-secs": f"{seconds:.2f}", "data-suffix": suffix})
+
+
+# Four times a second (so no second is skipped): each .live-secs span shows its server-side seconds plus the time since the browser drew it.
+# Counting from when the span appeared (not from a timestamp) keeps it right when the laptop's clock differs
+# from the server's. A refresh replaces the spans with fresh server values.
+TICK_JS = """
+function(n) {
+    const now = Date.now();
+    document.querySelectorAll('.live-secs[data-secs]').forEach(function(el) {
+        if (el._t0 === undefined || el._base !== el.dataset.secs) { el._t0 = now; el._base = el.dataset.secs; }
+        const s = Math.floor(parseFloat(el.dataset.secs) + (now - el._t0) / 1000);
+        const t = s >= 60 ? Math.floor(s / 60) + 'm ' + String(s % 60).padStart(2, '0') + 's' : s + 's';
+        el.textContent = t + (el.dataset.suffix || '');
+    });
+    return window.dash_clientside.no_update;
+}
+"""
+
+
+ITEM_MARK = {"waiting": "·", "running": "●", "done": "✓", "failed": "✗", "skipped": "–", "reused": "↺",
+             "stopped": "■"}
+ITEM_HELP = {"waiting": "not searched yet", "running": "being searched now", "done": "searched",
+             "failed": "the search failed", "skipped": "skipped: its key is not set",
+             "reused": "read from the failed run's saved results, not searched again",
+             "stopped": "was being searched when the run stopped"}
+
+
+def harvest_items(run: Run, act: dict | None) -> dict[str, dict]:
+    """Per source: state and note. Live from the run's activity; for a finished run, from the run record."""
+    if act and act.get("stage") == "harvest" and act.get("items"):
+        return act["items"]
+    out: dict[str, dict] = {}
+    for s, n in run.item_counts.items():
+        out[s.replace("_", " ")] = {"state": "reused" if s in run.reused_sources else "done", "note": f"{n} items"}
+    for s in run.failed_sources:
+        out.setdefault(s, {"state": "failed", "note": ""})
+    return out
+
+
+def _items_view(entries: dict[str, dict], live: bool = True):
+    """One short line per source: mark, name, and the item count or a live timer; the full note on hover."""
+    rows = []
+    for name, e in entries.items():
+        state, note = e.get("state", "waiting"), e.get("note") or ""
+        if state == "running" and not live:  # the run stopped while this source was being searched
+            state, tail = "stopped", [html.Span(" stopped", className="flow-item-count")]
+        elif state == "running":
+            tail = [" ", live_secs(activity.seconds_since(e.get("since")))]
+        elif state in ("done", "reused") and note.split(" ")[0].isdigit():
+            tail = [html.Span(f" {note.split(' ')[0]}", className="flow-item-count")]
+        else:
+            tail = []
+        hover = f"{name}: {ITEM_HELP.get(state, state)}" + (f" ({note})" if note else "")
+        rows.append(html.Li(className=f"flow-item {state}", title=hover,
+                            children=[html.Span(ITEM_MARK.get(state, "·"), className="flow-item-mark"),
+                                      html.Span(name.replace("_", " "), className="flow-item-name"), *tail]))
+    return html.Ul(rows, className="flow-items") if rows else None
+
+
+def _live_line(act: dict | None, stage: str, state: str):
+    """What the stage is doing now (or, for a failed run, what it was doing when it stopped)."""
+    if not act or act.get("stage") != stage or not act.get("line") or state not in ("current", "failed"):
+        return None
+    timer = [" · ", live_secs(activity.seconds_since(act.get("since")))] if state == "current" else []
+    return html.Div([("Stopped while: " if state == "failed" else "Now: "), act["line"], *timer],
+                    className="flow-live")
 
 
 def flow_view(run: Run, storage=None):
     """The run as a diagram: one box per stage, marked by who runs it and how far it got."""
     nodes = stage_timeline(run, storage)
+    act = activity.current(run.run_id, storage) if run.status in ("queued", "running", "failed") else None
     items = []
     for i, n in enumerate(nodes):
-        stats = [x for x in [_dur(n["seconds"]) + (" so far" if n["state"] == "current" else ""),
-                             f"{n['llm_calls']} LLM call{'s' if n['llm_calls'] != 1 else ''}" if n["llm_calls"] else "",
+        stats = [x for x in [f"{n['llm_calls']} LLM call{'s' if n['llm_calls'] != 1 else ''}" if n["llm_calls"] else "",
                              f"{n['tokens']:,} tokens" if n["tokens"] else ""] if x]
+        if n["seconds"] is None:
+            timing = []
+        elif n["state"] == "current":
+            timing = [" · ", live_secs(n["seconds"], " so far")]
+        else:
+            timing = [f" · {_dur(n['seconds'])}"]
         items.append(html.Div(className=f"flow-node {n['state']} kind-{n['kind'].split()[0].lower()}",
                               title=f"{n['stage']}: {n['help']}", children=[
             html.Div(className="flow-head", children=[
@@ -146,7 +230,11 @@ def flow_view(run: Run, storage=None):
                           title=("An agent: it decides its own next step." if r in AGENT_ROLES else
                                  "One fixed LLM call per theme; not an agent.") + " Number: its LLM calls so far.")
                 for r in STAGE_ROLES.get(n["stage"], [])]) if n["stage"] in STAGE_ROLES else None,
-            html.Div(STATE_TEXT[n["state"]] + (f" · {' · '.join(stats)}" if stats else ""), className="flow-state"),
+            html.Div([STATE_TEXT[n["state"]], *timing, f" · {' · '.join(stats)}" if stats else ""],
+                     className="flow-state"),
+            _live_line(act, n["stage"], n["state"]),
+            _items_view(harvest_items(run, act), live=n["state"] == "current")
+            if n["stage"] == "harvest" and n["state"] != "waiting" else None,
             html.Div(n["note"], className="flow-note") if n["note"] else None,
         ]))
     return html.Div([
@@ -237,6 +325,9 @@ def _run_card(r: Run, title: str | None = None):
     head = [html.B(r.profile_id), html.Span(r.run_id, className="muted"),
             html.Span(r.status.replace("_", " "), className=f"status-{r.status}"),
             html.Span(f"{r.llm_calls} LLM calls · {r.tokens:,} tokens", className="muted"), resume_note(r)]
+    if r.status in ("queued", "running"):
+        elapsed = max(0.0, (datetime.now(timezone.utc) - r.started_at).total_seconds())
+        head.append(html.Span(["running for ", live_secs(elapsed)], className="muted"))
     if r.status not in ("queued", "running"):
         head.append(html.A("report", href=f"/report/{r.run_id}", target="_blank"))
     head.append(resume_control(r, st, at="card"))
@@ -330,16 +421,19 @@ def layout(_search: str = ""):
     poll = int(get_config().run["progress_poll_seconds"]) * 1000
     return html.Div([
         dcc.Interval(id="runs-poll", interval=poll),
+        dcc.Interval(id="runs-tick", interval=250), dcc.Store(id="runs-tick-sink"),
         html.H1("Runs"),
         html.P("Runs take minutes, because HorizonScan trades speed for accuracy. This page refreshes every few "
                "seconds; you can close it and come back.", className="lede"),
         html.H2("Running now"), html.Div(id="runs-msg"), html.Div(id="runs-live", children=live_view()),
-        html.H2("Telemetry"), html.Div(id="runs-charts", children=charts_view()),
+        html.H2("Metrics"), html.Div(id="runs-charts", children=charts_view()),
         html.H2("Past runs"), html.Div(className="card", id="runs-history", children=history_view()),
     ])
 
 
 def register(app):
+    app.clientside_callback(TICK_JS, Output("runs-tick-sink", "data"), Input("runs-tick", "n_intervals"))
+
     @app.callback(Output("runs-live", "children"), Output("runs-history", "children"), Input("runs-poll", "n_intervals"),
                   prevent_initial_call=True)
     def poll(_n):

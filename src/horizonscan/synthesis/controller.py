@@ -23,6 +23,7 @@ from typing import Any
 from ..config import get_config
 from ..llm import LLM, BudgetExceeded, LLMError, get_llm
 from ..observability.alerts import alert
+from ..observability import activity
 from ..observability.trace import trace
 from ..schemas import Branch, Run
 from ..storage import Storage, get_storage
@@ -64,6 +65,7 @@ class BeamController:
         self.branching = [int(x) for x in cfg["branching"]]
         self.llm.budget.set_limit(run.run_id, "synthesis", int(cfg["llm_call_budget"]))
         self.result = SynthesisResult()
+        self.act = activity.start(run.run_id, "synthesize", self.storage)
         self.backtracks_left = int(cfg["max_backtracks"])
 
     # ------------------------------------------------------------ helpers
@@ -87,7 +89,10 @@ class BeamController:
         self.result.nodes.append(node)
         return node
 
-    def _score(self, node: Branch) -> Branch:
+    LEVELS = {1: "outline", 2: "mapping", 3: "draft"}
+
+    def _score(self, node: Branch, k: int = 1, n: int = 1) -> Branch:
+        self.act.line(f"Depth {node.depth}: Critic scoring {self.LEVELS.get(node.depth, 'branch')} {k} of {n}")
         score: CriticScore = self.critic.score(node.content, node.depth)
         total = weighted_total(score)
         density = citation_density(node.content, self.known)
@@ -140,6 +145,8 @@ class BeamController:
             return []
         best = self._sort_key(candidates)[0]
         self.backtracks_left -= 1
+        self.act.line(f"Backtracking: every branch at the next depth was pruned; retrying from the best "
+                      f"pruned {self.LEVELS.get(best.depth, 'branch')} ({best.total_score:.2f})")
         self.result.backtracked = True
         self.branches.revive(best.node_id)
         trace(self.run.run_id, "tot_backtrack", "controller", input_ids=[best.node_id],
@@ -157,6 +164,9 @@ class BeamController:
 
     def expand(self, parent: Branch | None, depth: int) -> list[Branch]:
         n = self.branching[depth - 1]
+        what = {1: f"{n} outline{'s' if n > 1 else ''}", 2: f"{n} evidence mapping{'s' if n > 1 else ''}",
+                3: "the draft"}.get(depth, "branches")
+        self.act.line(f"Depth {depth}: Thought Generator writing {what}")
         if depth == 1:
             outs = self.gen.outlines(n).outlines[:n]
             contents = [o.model_dump() for o in outs]
@@ -166,7 +176,7 @@ class BeamController:
         else:
             contents = [self.gen.draft(_clean(parent.content)).model_dump()]
         children = [self._add(depth, c, parent) for c in contents]
-        return [self._score(c) for c in children]
+        return [self._score(c, k, len(children)) for k, c in enumerate(children, 1)]
 
     def search(self) -> SynthesisResult:
         depth_max = len(self.branching)

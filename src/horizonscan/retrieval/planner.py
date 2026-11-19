@@ -22,6 +22,7 @@ from ..config import get_config
 from ..embeddings import Embedder, get_embedder
 from ..feedback.preferences import ranking_multiplier, weights
 from ..llm import LLM, UNTRUSTED_RULE, BudgetExceeded, LLMError, get_llm, wrap_untrusted
+from ..observability import activity
 from ..observability.trace import trace
 from ..schemas import Item, Profile, Run, Theme
 from ..storage import Storage, get_storage
@@ -167,7 +168,10 @@ class RetrievalPlanner:
         self._theme_of = {iid: t.theme_id for t in themes for iid in t.item_ids}
         gate = float(self.cfg["relevance_gate"])
         items = {i.item_id: i for i in self.storage.find(Item, item_id=[i for t in top for i in t.item_ids])}
-        for theme in top:
+        self._act = activity.start(self.run.run_id, "retrieve", self.storage)
+        for k, theme in enumerate(top, 1):
+            self._theme_line = f"Theme {k} of {len(top)}: {theme.label[:60]}"
+            self._act.line(f"{self._theme_line} · searching the index")
             titles = [items[i].title for i in theme.item_ids if i in items][:3]
             # The first query is the user's topic, searched within the theme's items, so the gate measures
             # whether the theme's evidence is relevant to the topic, not how alike the theme's items are.
@@ -206,7 +210,10 @@ class RetrievalPlanner:
             f"You may rephrase at most {max_rephrases} times."
         )
         messages: list[dict[str, Any]] = [{"role": "user", "content": first}]
+        act = getattr(self, "_act", None) or activity.Activity(None, "")
         for _step in range(max_steps):
+            act.line(f"{getattr(self, '_theme_line', theme.label)} · below the relevance gate, "
+                     f"Retrieval Planner step {_step + 1} (rephrases so far: {ev.rephrases})")
             try:
                 res = self.llm.call("retrieval_planner", messages, system=SYSTEM, tools=tools,
                                     run_id=self.run.run_id, stage="planner", step="react",

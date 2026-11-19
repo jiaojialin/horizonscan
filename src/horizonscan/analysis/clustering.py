@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..config import get_config
 from ..embeddings import normalise
 from ..llm import LLM, UNTRUSTED_RULE, BudgetExceeded, LLMError, get_llm, wrap_untrusted
+from ..observability import activity
 from ..observability.trace import trace
 from ..retrieval.store import VectorStore, get_store
 from ..schemas import Chunk, Item, Run, Theme
@@ -93,6 +94,7 @@ def cluster(run: Run, item_ids: list[str], *, storage: Storage | None = None, st
     if not vectors:
         trace(run.run_id, "cluster", "clustering", detail="no items to cluster")
         return []
+    act = activity.start(run.run_id, "cluster", storage, f"Grouping {len(vectors)} items into themes")
     g = build_graph(vectors, items, float(cfg["edge_threshold"]))
     communities = nx.community.louvain_communities(g, weight="weight", seed=int(cfg["seed"]))
     communities = sorted((sorted(c) for c in communities), key=lambda c: (-len(c), c[0]))
@@ -125,6 +127,7 @@ def cluster(run: Run, item_ids: list[str], *, storage: Storage | None = None, st
     for i, theme in enumerate(themes):
         titles = [items[m].title for m in theme.item_ids if m in items][:12]
         if label and i < n_label:
+            act.line(f"Naming theme {i + 1} of {min(n_label, len(themes))} ({theme.size} items)")
             theme.label = label_theme(titles, run, llm) or theme.label or fallback_label(titles)
         elif not theme.label:
             theme.label = fallback_label(titles)

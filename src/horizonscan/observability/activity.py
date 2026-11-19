@@ -1,0 +1,96 @@
+"""What a running run is doing right now, for the live line in each box on the Runs page.
+
+Each stage writes a short line ("Searching github (3 of 6)", "Critic scoring outline 2 of 3") and, for the
+harvest, one entry per source with its state. It is one small row in the KV table per run, replaced on every
+update and deleted when the run ends; the history stays in the traces. Writing it never fails a run.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from typing import Any
+
+from ..storage import Storage, get_storage
+
+log = logging.getLogger("horizonscan.activity")
+
+# Per-source states in the harvest list.
+WAITING, RUNNING, DONE, FAILED, SKIPPED, REUSED = "waiting", "running", "done", "failed", "skipped", "reused"
+
+
+def _key(run_id: str) -> str:
+    return f"activity:{run_id}"
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class Activity:
+    """The live state of one stage of one run."""
+
+    def __init__(self, run_id: str | None, stage: str, storage: Storage | None = None):
+        self.run_id = run_id
+        self.stage = stage
+        self.storage = storage
+        self.data: dict[str, Any] = {"stage": stage, "line": "", "since": _now(), "items": {}}
+
+    def line(self, text: str) -> None:
+        """What the stage is doing now; its timer restarts."""
+        self.data["line"], self.data["since"] = text, _now()
+        self._write()
+
+    def item(self, name: str, state: str, note: str = "") -> None:
+        """One entry of a list, such as a source in the harvest."""
+        entry = self.data["items"].setdefault(name, {})
+        if state == RUNNING and entry.get("state") != RUNNING:
+            entry["since"] = _now()
+        entry.update(state=state, note=note)
+        self._write()
+
+    def items(self, names: list[str]) -> None:
+        """Start a list with every entry waiting."""
+        self.data["items"] = {n: {"state": WAITING, "note": ""} for n in names}
+        self._write()
+
+    def _write(self) -> None:
+        if not self.run_id:
+            return
+        try:
+            (self.storage or get_storage()).kv_set(_key(self.run_id), self.data)
+        except Exception as exc:  # noqa: BLE001 - progress display must never break a run
+            log.debug("activity write failed: %s", exc)
+
+
+def start(run_id: str | None, stage: str, storage: Storage | None = None, line: str = "") -> Activity:
+    act = Activity(run_id, stage, storage)
+    if line:
+        act.line(line)
+    else:
+        act._write()
+    return act
+
+
+def current(run_id: str, storage: Storage | None = None) -> dict[str, Any] | None:
+    try:
+        return (storage or get_storage()).kv_get(_key(run_id))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def clear(run_id: str, storage: Storage | None = None) -> None:
+    from ..schemas import KV
+
+    try:
+        (storage or get_storage()).delete(KV, _key(run_id))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def seconds_since(iso: str | None) -> float:
+    if not iso:
+        return 0.0
+    try:
+        return max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(iso)).total_seconds())
+    except ValueError:
+        return 0.0
