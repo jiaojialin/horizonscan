@@ -94,6 +94,8 @@ dedup:
 ingestion:
   sparse_threshold: 5              # fewer items than this from a source triggers query expansion
   max_items_per_source: 40
+  parallel_sources: 4               # sources searched at once (1 = one after another); per-site delays still hold
+  parallel_feeds: 8                 # RSS feeds downloaded at once (each feed is a different site)
   citation_hops: 1
   max_hop_items: 20
   youtube_searches_per_topic: 2
@@ -106,6 +108,7 @@ http:
   backoff_base_seconds: 2.0        # equal jitter: wait base*2**attempt/2, plus up to as much again at random
   backoff_max_seconds: 60
   retry_after_max_seconds: 120     # a server's Retry-After is honoured up to this
+  ip_family: auto                  # auto: IPv4 first when IPv6 does not connect (a broken IPv6 route costs ~1 min per connection); ipv4: always; any: system order
 
 semantic_scholar:
   interval_with_key_seconds: 1.1   # the key's dedicated limit is 1 request per second

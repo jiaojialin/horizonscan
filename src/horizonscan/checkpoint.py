@@ -8,6 +8,7 @@ already parsed, embedded and stored are reused as they are, so nothing is embedd
 """
 from __future__ import annotations
 
+import threading
 from datetime import datetime, timezone
 from typing import Any
 
@@ -38,6 +39,7 @@ class Checkpoint:
         self.data.setdefault("sources", {})
         self.data.setdefault("released", [])
         self.data.setdefault("origin", {})  # source -> run that first harvested it
+        self._lock = threading.Lock()
 
     # ------------------------------------------------------------ reading
 
@@ -60,16 +62,18 @@ class Checkpoint:
 
     def save_source(self, source: str, plan: SearchPlan | None, items: list[Item], expanded: bool = False,
                     origin: str | None = None, sig: str | None = None) -> None:
-        self.data["sources"][source] = {
-            "sig": sig if sig is not None else signature(plan, source), "expanded": expanded,
-            "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "items": [i.model_dump(mode="json") for i in items]}
-        self.data["origin"][source] = origin or self.run_id
-        self._write()
+        entry = {"sig": sig if sig is not None else signature(plan, source), "expanded": expanded,
+                 "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                 "items": [i.model_dump(mode="json") for i in items]}
+        with self._lock:
+            self.data["sources"][source] = entry
+            self.data["origin"][source] = origin or self.run_id
+            self._write()
 
     def save_released(self, item_ids: list[str]) -> None:
-        self.data["released"] = sorted(set(self.data["released"]) | set(item_ids))
-        self._write()
+        with self._lock:
+            self.data["released"] = sorted(set(self.data["released"]) | set(item_ids))
+            self._write()
 
     def _write(self) -> None:
         self.storage.kv_set(_key(self.run_id), self.data)

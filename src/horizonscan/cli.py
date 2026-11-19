@@ -15,6 +15,9 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     for noisy in ("httpx", "chromadb", "LiteLLM", "urllib3", "docling"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    from .net import prefer_ipv4_if_needed
+
+    prefer_ipv4_if_needed()  # after logging is set up, so its note shows; a broken IPv6 route costs ~1 min per connection
     parser = argparse.ArgumentParser(prog="horizonscan")
     sub = parser.add_subparsers(dest="cmd", required=True)
 

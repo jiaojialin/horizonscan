@@ -693,6 +693,25 @@ def feed_kind(url: str) -> str:
     return "paper" if "arxiv.org" in url else "announcement"
 
 
+def fetch_feeds(feeds: list[str]) -> list[tuple[str, Any]]:
+    """Download every feed at once (each is a different site, and some answer slowly). Returns (url, response
+    or SourceError) in the feeds' order, so parsing the results is the same as one after another."""
+    import contextvars
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(url: str):
+        try:
+            return get(url, retries=1)
+        except SourceError as exc:
+            return exc
+    workers = max(1, int(get_config().ingestion.get("parallel_feeds", 1)))
+    if workers == 1 or len(feeds) <= 1:
+        return [(u, one(u)) for u in feeds]
+    with ThreadPoolExecutor(max_workers=min(workers, len(feeds)), thread_name_prefix="feeds") as pool:
+        futures = [pool.submit(contextvars.copy_context().run, one, u) for u in feeds]  # keeps the dry run's log
+        return [(u, f.result()) for u, f in zip(feeds, futures)]
+
+
 class RSSClient(SourceClient):
     name = "rss"
 
@@ -707,11 +726,9 @@ class RSSClient(SourceClient):
         fetcher = ctx.fetcher or PoliteFetcher(ctx.storage, ctx.run_id)
         items: dict[str, Item] = {}
         failures = []
-        for url in feeds:
-            try:
-                resp = get(url, retries=1)
-            except SourceError as exc:
-                failures.append(str(exc))
+        for url, resp in fetch_feeds(feeds):
+            if isinstance(resp, SourceError):
+                failures.append(str(resp))
                 continue
             feed = feedparser.parse(resp.content)
             kind = feed_kind(url)
