@@ -61,6 +61,15 @@ class Activity:
             self.data["items"] = {n: {"state": WAITING, "note": ""} for n in names}
             self._write()
 
+    def progress(self, total: int) -> None:
+        """'Searching a, b (k of N sources done)', counted and written under one lock so threads never mix counts."""
+        with self._lock:
+            states = [e.get("state") for e in self.data["items"].values()]
+            running = self.in_state(RUNNING)
+            done = total - states.count(WAITING) - len(running)
+            if running:
+                self.line(f"Searching {', '.join(running)} ({done} of {total} sources done)", keep_timer=True)
+
     def in_state(self, state: str) -> list[str]:
         with self._lock:
             return [n for n, e in self.data["items"].items() if e.get("state") == state]

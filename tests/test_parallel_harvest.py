@@ -156,3 +156,39 @@ def test_ipv4_comes_first_only_when_ipv6_does_not_connect(monkeypatch):
     monkeypatch.setattr(net, "ipv6_works", lambda: False)
     assert net.prefer_ipv4_if_needed("auto") is True
     assert socket.getaddrinfo("example.org", 443) == [v4a, v4b, v6]  # IPv4 first, IPv6 still there
+
+
+def test_live_line_never_shows_more_running_than_threads(cfg, monkeypatch):
+    from horizonscan.observability import activity
+
+    lines: list[str] = []
+    real = activity.Activity.line
+
+    def spy(self, text, keep_timer=False):
+        if text.startswith("Searching"):
+            lines.append(text)
+        return real(self, text, keep_timer)
+
+    monkeypatch.setattr(activity.Activity, "line", spy)
+    _harvest(_slow(), cfg, 2)  # four sources, two threads
+    assert lines
+    for text in lines:
+        names = text.split("Searching ", 1)[1].split(" (", 1)[0].split(", ")
+        assert len(names) <= 2, text
+    done = [int(t.rsplit("(", 1)[1].split(" of")[0]) for t in lines]
+    assert done == sorted(done)  # counts only go up, however the threads interleave
+
+
+def test_ipv4_note_is_logged_after_logging_is_set_up(monkeypatch, caplog):
+    import logging
+
+    from horizonscan import cli, net
+
+    order: list[str] = []
+    monkeypatch.setattr(logging, "basicConfig", lambda **kw: order.append("logging"))
+    monkeypatch.setattr(net, "prefer_ipv4_if_needed", lambda *a, **k: order.append("ipv4"))
+    try:
+        cli.main(["--help"])
+    except SystemExit:
+        pass
+    assert order[:2] == ["logging", "ipv4"]

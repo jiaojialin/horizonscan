@@ -100,16 +100,10 @@ class Worker:
                 continue
             pending.append(source)
 
-        def progress() -> None:
-            running, total = act.in_state(activity.RUNNING), len(names)
-            done = total - len(act.in_state(activity.WAITING)) - len(running)
-            if running:
-                act.line(f"Searching {', '.join(running)} ({done} of {total} sources done)", keep_timer=True)
-
         def search(source: str):
             """One source, in a worker thread (or inline). Returns (source, items, expanded, error)."""
             act.item(source, activity.RUNNING)
-            progress()
+            act.progress(len(names))
             own = replace(ctx, plan=ctx.plan.model_copy(deep=True))  # query expansion edits the plan it gets
             with timed(run.run_id, "harvest", "worker", storage=self.storage) as tr:
                 try:
@@ -117,27 +111,30 @@ class Worker:
                 except (SourceError, Exception) as exc:  # noqa: BLE001 - one source never stops the run
                     msg = str(exc)[:300]
                     tr["error"], tr["detail"] = msg, f"{source}: failed"
+                    # Marked here, before this thread takes the next source, so the live list never shows
+                    # more sources running than there are threads.
+                    act.item(source, activity.FAILED, msg[:120])
+                    act.progress(len(names))
                     return source, None, False, msg
                 tr["detail"] = f"{source}: {len(got)} items{' (expanded)' if expanded else ''}"
                 tr["output_ids"] = [i.item_id for i in got][:200]
+            act.item(source, activity.DONE, f"{len(got)} items{', terms widened' if expanded else ''}")
+            act.progress(len(names))
             return source, got, expanded, None
 
         def record(outcome) -> None:
-            """In the calling thread, as each source finishes: results, alert, checkpoint, live list."""
+            """In the calling thread, as each source finishes: results, alert, checkpoint."""
             source, got, expanded, msg = outcome
             if msg is not None:
                 result.failed_sources[source] = msg
-                act.item(source, activity.FAILED, msg[:120])
                 alert(run.run_id, "source_failure", f"{source} failed: {msg}", self.storage)
             else:
                 if expanded:
                     result.expanded.append(source)
                 result.item_counts[source] = len(got)
-                act.item(source, activity.DONE, f"{len(got)} items{', terms widened' if expanded else ''}")
                 if checkpoint:
                     checkpoint.save_source(source, plan, got, expanded)
                 found[source] = got
-            progress()
 
         # Sources are different sites and APIs, so they are searched in parallel (ingestion.parallel_sources);
         # the polite-fetch delay still holds per site. Each thread carries the caller's context (the storage
