@@ -24,6 +24,12 @@ def _running() -> bool:
     return _proc is not None and _proc.poll() is None
 
 
+def _poll_ms() -> int:
+    from .runs import poll_ms
+
+    return max(4000, poll_ms(True)) if _running() else poll_ms(False)
+
+
 def _start(replay: bool) -> str:
     if _running():
         return "An evaluation is already running."
@@ -107,7 +113,7 @@ def _set_label(file: str, row_id: str, value: str) -> None:
 
 def layout(_search: str = ""):
     return html.Div([
-        dcc.Interval(id="ev-poll", interval=4000),
+        dcc.Interval(id="ev-poll", interval=_poll_ms()),
         html.H1("Evaluation"),
         html.P("Run evaluation harvests the four topics once into a frozen snapshot, then compares A (prompt only), "
                "B (RAG, single pass) and C (full HorizonScan), and runs five fault tests. It records every LLM and "
@@ -128,6 +134,7 @@ def layout(_search: str = ""):
 
 def register(app):
     @app.callback(Output("ev-msg", "children"), Output("ev-summary", "children"),
+                  Output("ev-poll", "interval", allow_duplicate=True),
                   Input("ev-run", "n_clicks"), Input("ev-replay", "n_clicks"), Input("ev-recompute", "n_clicks"),
                   prevent_initial_call=True)
     def start(*_):
@@ -136,15 +143,15 @@ def register(app):
 
             try:
                 recompute_summary()
-                return "Results recomputed with the current labels.", _summary()
+                return "Results recomputed with the current labels.", _summary(), no_update
             except FileNotFoundError:
-                return "No results to recompute yet.", no_update
-        return _start(replay=ctx.triggered_id == "ev-replay"), no_update
+                return "No results to recompute yet.", no_update, no_update
+        return _start(replay=ctx.triggered_id == "ev-replay"), no_update, _poll_ms()  # started: refresh fast
 
     @app.callback(Output("ev-log", "children"), Output("ev-summary", "children", allow_duplicate=True),
-                  Input("ev-poll", "n_intervals"), prevent_initial_call=True)
+                  Output("ev-poll", "interval"), Input("ev-poll", "n_intervals"), prevent_initial_call=True)
     def poll(_n):
-        return _log_tail(), (_summary() if not _running() else no_update)
+        return _log_tail(), (_summary() if not _running() else no_update), _poll_ms()
 
     @app.callback(Output("ev-labels", "children"), Input({"type": "lab", "file": ALL, "id": ALL, "v": ALL}, "n_clicks"),
                   prevent_initial_call=True)

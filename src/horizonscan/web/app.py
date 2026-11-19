@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import dash
+import numpy  # noqa: F401 - see below
 from dash import Input, Output, dcc, html
 from flask import abort, send_file
 
@@ -15,6 +16,11 @@ from ..config import load_env
 from ..schemas import Digest, Run
 from ..storage import get_storage
 from .pages import digests, evaluation, profiles, review, runs, setup
+
+# numpy is imported here, once, before the server starts its request threads. Otherwise the first import can
+# happen lazily in one thread (a dry run, an embedding) while plotly, drawing a chart in another request, finds the
+# half-loaded module in sys.modules (plotly checks sys.modules without importing) and fails with "partially
+# initialized module 'numpy' has no attribute 'ndarray'".
 
 PAGES = [
     ("/", "Setup", setup),

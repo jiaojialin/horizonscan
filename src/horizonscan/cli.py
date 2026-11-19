@@ -13,7 +13,7 @@ from .config import get_config, load_env
 def main(argv: list[str] | None = None) -> int:
     load_env()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    for noisy in ("httpx", "chromadb", "LiteLLM", "urllib3", "docling"):
+    for noisy in ("httpx", "chromadb", "LiteLLM", "urllib3", "docling", "werkzeug"):  # werkzeug: a line per request
         logging.getLogger(noisy).setLevel(logging.WARNING)
     from .net import prefer_ipv4_if_needed
 
