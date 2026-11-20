@@ -12,7 +12,7 @@ from horizonscan.schemas import Profile, Run
 def make_profile(**kw) -> Profile:
     data = dict(id="mas-memory", name="Multi-agent LLM systems", scope="Coordination and shared memory in multi-agent LLM systems.",
                 include=["multi-agent", "shared memory", "KV cache sharing"], exclude=["medical imaging"],
-                sources=["arxiv", "github", "rss", "hackernews"], window_days=30, cadence="weekly",
+                sources=["arxiv", "github", "rss", "hackernews"], first_run_window_days=30, cadence="weekly",
                 notify="me@example.com")
     data.update(kw)
     p = Profile.model_validate(data)

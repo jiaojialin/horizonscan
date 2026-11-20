@@ -17,7 +17,7 @@ class InputCheckError(RuntimeError):
 def check_profile(profile: Profile) -> None:
     if not profile.scope.strip():
         raise InputCheckError("schema_failure", "the topic profile has no scope")
-    if not profile.window_days:
+    if not profile.first_run_window_days:
         raise InputCheckError("schema_failure", "the topic profile has no time window")
 
 

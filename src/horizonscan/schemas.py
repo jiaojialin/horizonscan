@@ -59,12 +59,22 @@ class Profile(Record):
     exclude: list[str] = Field(default_factory=list)
     sources: list[str] = Field(default_factory=lambda: list(ALL_SOURCES))
     feeds: list[str] = Field(default_factory=list)
-    window_days: int = 30
+    first_run_window_days: int = 30  # how far back the first run of each version of the plan looks
     cadence: Cadence = Cadence.weekly
     cadence_days: int | None = Field(default=None, validate_default=True)  # only with cadence: custom
     notify: str | None = None
     schedule_on: bool = True
     fingerprint: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_names(cls, data: Any) -> Any:
+        """Files written before the rename say window_days; read it as first_run_window_days."""
+        if isinstance(data, dict) and "window_days" in data:
+            data = dict(data)
+            old = data.pop("window_days")
+            data.setdefault("first_run_window_days", old)
+        return data
 
     @field_validator("id")
     @classmethod
@@ -80,11 +90,11 @@ class Profile(Record):
             raise ValueError("a topic profile must name a scope")
         return v.strip()
 
-    @field_validator("window_days")
+    @field_validator("first_run_window_days")
     @classmethod
     def _window(cls, v: int) -> int:
         if v is None or v < 1 or v > 365:
-            raise ValueError("a topic profile must set a time window between 1 and 365 days")
+            raise ValueError("a topic profile must set how far back a first run looks: 1 to 365 days")
         return v
 
     @field_validator("cadence_days")
@@ -137,6 +147,7 @@ class Profile(Record):
         payload = self.model_dump(
             mode="json", exclude={"fingerprint", "schedule_on", "notify", "cadence", "cadence_days", "name"}
         )
+        payload["window_days"] = payload.pop("first_run_window_days")  # the old name, so fingerprints stay the same
         return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()[:16]
 
     @model_validator(mode="after")
@@ -164,6 +175,7 @@ class SearchPlan(Record):
     created_at: datetime = Field(default_factory=now)
     edited_at: datetime | None = None
     approved_at: datetime | None = None
+    version: int | None = None  # set on approval (versions.register): same content, same version
 
     def query_for(self, source: str) -> SourceQuery | None:
         return next((q for q in self.queries if q.source == source), None)
@@ -192,6 +204,8 @@ class Run(Record):
     item_counts: dict[str, int] = Field(default_factory=dict)
     error: str | None = None
     resumed_from: str | None = None  # the failed run this one resumes (its saved harvest is reused)
+    plan_id: str | None = None  # the approved plan it searched with
+    profile_version: int | None = None  # that plan's version (versions.py); None for runs from before versions
     reused_sources: list[str] = Field(default_factory=list)  # sources read from that saved harvest
 
 

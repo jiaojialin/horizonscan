@@ -37,7 +37,6 @@ from .schemas import Item, Profile, Run, SearchPlan
 from .ingestion.http import REQUEST_LOG
 from .storage import Storage, get_storage, use_storage
 
-DONE_STATUSES = ("delivered", "held_for_review", "fallback", "no_new_findings")
 
 
 @dataclass
@@ -144,16 +143,18 @@ class DryRun:
         return [s.source for s in self.sources if s.reused]
 
 
-def run_window(profile: Profile, storage: Storage | None = None,
-               now: datetime | None = None) -> tuple[datetime, datetime, bool]:
-    """The window the next real run would use (as Pipeline.window_for): first run, or since the last one."""
+def run_window(profile: Profile, storage: Storage | None = None, now: datetime | None = None,
+               plan: SearchPlan | None = None) -> tuple[datetime, datetime, bool]:
+    """The window a real run with this plan would use (as Pipeline.window_for): the first run of a plan version looks
+    back first_run_window_days, later runs of it start where the last one ended. A plan as shown with unsaved edits
+    is not a version yet, so it gets the first-run window. `plan` defaults to the approved plan."""
+    from . import versions
+    from .retrieval.search_plan import approved_plan
+
     storage = storage or get_storage()
-    now = now or datetime.now(timezone.utc)
-    done = [r for r in storage.find(Run, profile_id=profile.id) if r.status in DONE_STATUSES and r.mode == "full"]
-    if done:
-        return max(done, key=lambda r: r.started_at).started_at, now, False
-    days = profile.window_days or int(get_config().run["first_run_window_days"])
-    return now - timedelta(days=days), now, True
+    plan = plan if plan is not None else approved_plan(profile, storage)
+    start, end, first, _ = versions.window(profile, plan, storage, now)
+    return start, end, first
 
 
 def readiness(profile: Profile) -> list[tuple[str, str]]:
@@ -238,7 +239,7 @@ def dry_run(profile: Profile, plan: SearchPlan, clients: dict | None = None, emb
     real = get_storage()  # the dry run's own results are kept here; the harvest uses a throwaway one
     try:
         if out is None:
-            start, end, first = run_window(profile)
+            start, end, first = run_window(profile, plan=plan)
             out = DryRun(profile.id, start, end, first, plan_checks(profile, plan, rerun_all))
         _harvest(profile, plan, out, clients, embedder)
         out.status = "done"
@@ -340,7 +341,7 @@ def start(profile: Profile, plan: SearchPlan, warnings: list[str] | None = None,
         current = _runs.get(profile.id)
         if current and current.status == "running":
             return current
-        s, e, first = run_window(profile)
+        s, e, first = run_window(profile, plan=plan)
         progress = DryRun(profile.id, s, e, first, plan_checks(profile, plan, rerun_all),
                           warnings=list(warnings or []))
         _runs[profile.id] = progress

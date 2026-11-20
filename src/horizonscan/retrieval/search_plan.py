@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..ingestion.sources import default_feeds
 from ..llm import LLM, LLMError, get_llm
 from ..observability.alerts import alert
+from .. import versions
 from ..schemas import Profile, SearchPlan, SourceQuery
 from ..storage import Storage, get_storage
 
@@ -134,7 +135,7 @@ def make_plan(profile: Profile, llm: LLM | None = None, storage: Storage | None 
         profile_id=profile.id, fingerprint=profile.fingerprint,
         queries=[SourceQuery(source=q.source, terms=q.terms, qualifiers={x.key: x.value for x in q.qualifiers})
                  for q in draft.queries],
-        metadata_filter={"topic": profile.id, "window_days": profile.window_days,
+        metadata_filter={"topic": profile.id, "first_run_window_days": profile.first_run_window_days,
                          "exclude": profile.exclude, "rationale": draft.rationale},
         feeds=list(dict.fromkeys(feeds)),
         origin=origin,
@@ -198,6 +199,7 @@ def edit_plan(plan_id: str, queries: dict[str, dict], feeds: list[str] | None = 
     profile = load_profile(plan.profile_id)
     if plan.fingerprint != profile.fingerprint:
         raise ValueError("The topic profile changed after this plan was made. Make a new plan first.")
+    versions.entries(plan.profile_id, storage)  # number the plan as it was, before editing it in place
     notes = apply_edits(plan, profile, queries, feeds)
     plan.origin = "edited"
     plan.edited_at = datetime.now(timezone.utc)
@@ -281,8 +283,13 @@ def decide(plan_id: str, approve: bool, storage: Storage | None = None) -> Searc
     plan = storage.get(SearchPlan, plan_id)
     if plan is None:
         raise KeyError(plan_id)
+    if approve:
+        # A profile with runs from before versions: its approved plan as it was becomes version 1 first.
+        versions.entries(plan.profile_id, storage, exclude=None if plan.status == "approved" else plan.plan_id)
     plan.status = "approved" if approve else "rejected"
     plan.approved_at = datetime.now(timezone.utc) if approve else None
+    if approve:
+        plan.version = versions.register(plan, storage)
     storage.put(plan)
     return plan
 
