@@ -16,7 +16,8 @@ RATINGS = [("relevant", "Relevant"), ("not_relevant", "Not relevant"), ("noise",
 def _digest_options(profile_id: str | None):
     if not profile_id:
         return []
-    ds = sorted(get_storage().find(Digest, profile_id=profile_id), key=lambda d: d.created_at, reverse=True)
+    ds = sorted((d for d in get_storage().find(Digest, profile_id=profile_id) if d.is_summary),
+                key=lambda d: d.created_at, reverse=True)
     return [{"label": f"{d.created_at:%Y-%m-%d %H:%M} · {d.status}", "value": d.digest_id} for d in ds]
 
 
@@ -25,6 +26,8 @@ def _profiles_with_digests():
     profiles, _ = list_profiles()
     newest: dict[str, object] = {}
     for d in get_storage().all(Digest):
+        if not d.is_summary:
+            continue  # a failed run made no summary
         if d.profile_id not in newest or d.created_at > newest[d.profile_id]:
             newest[d.profile_id] = d.created_at
     return sorted((p for p in profiles if p.id in newest), key=lambda p: newest[p.id], reverse=True)

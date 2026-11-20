@@ -69,7 +69,7 @@ def test_save_then_delete_closes_the_card_instead_of_reopening_add(keys):
     draft = to_yaml(make_profile(id="new-topic", name="New topic")).replace("New topic", "New topic 2")
     out = save(1, draft, ["yes"], None, 0)
     assert out[2] == "new-topic" and out[-1] is False  # saved and open: no longer adding
-    out = delete(1, "new-topic", 1)
+    out = delete(1, "new-topic", 1, "I confirm to delete")
     picked, adding = out[3], out[-1]
     assert picked is None and adding is False
     assert page.workspace_view(picked, adding)[0] == {"display": "none"}  # the card closes

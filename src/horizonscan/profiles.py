@@ -206,7 +206,8 @@ def delete_profile(profile_id: str, storage=None, directory: Path | None = None)
     if current is not None and current.status == "running":
         raise ValueError("A dry run of this topic is going. Wait for it to finish, then delete it.")
     run_ids = [r.run_id for r in st.find(Run, profile_id=profile_id)]
-    digest_ids = [d.digest_id for d in st.find(Digest, profile_id=profile_id)]
+    digests = st.find(Digest, profile_id=profile_id)
+    digest_ids = [d.digest_id for d in digests]
     with st.transaction():
         st.delete_where(Claim, digest_id=digest_ids)
         for cls in (Branch, TraceRecord, Alert):
@@ -218,4 +219,4 @@ def delete_profile(profile_id: str, storage=None, directory: Path | None = None)
             st.delete(KV, key)
     dry_run._runs.pop(profile_id, None)
     path.unlink()
-    return {"runs": len(run_ids), "summaries": len(digest_ids)}
+    return {"runs": len(run_ids), "summaries": sum(d.is_summary for d in digests)}

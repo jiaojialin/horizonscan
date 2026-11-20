@@ -139,8 +139,13 @@ def test_delete_in_the_page_asks_first_then_clears_the_pick(keys):
     st.put(Run(profile_id=empty.id, status="running"))
     assert "wait for it to finish" in str(page.delete_question(empty))
     assert page.delete_confirmed(None, p.id, 0) == (page.no_update,) * 5  # the button drawn, not pressed
-    style, msg, table, picked, tick = page.delete_confirmed(1, p.id, 0)
+    for typed in (None, "", "delete", "I confirm"):  # without the phrase nothing is deleted
+        style, msg, table, picked, tick = page.delete_confirmed(1, p.id, 0, typed)
+        assert "Not deleted" in str(msg) and picked is page.no_update and page.profile_path(p.id).exists()
+    assert page.delete_phrase_ok("  i confirm  to DELETE ") and not page.delete_phrase_ok("I confirm to delete it")
+    assert "I confirm to delete" in question
+    style, msg, table, picked, tick = page.delete_confirmed(1, p.id, 0, "I confirm to delete")
     assert style == {"display": "none"} and "with 1 run and 1 summary" in str(msg) and picked is None and tick == 1
     assert p.id not in str(table)
-    style, msg, *rest = page.delete_confirmed(1, p.id, 1)  # a second press, already gone
+    style, msg, *rest = page.delete_confirmed(1, p.id, 1, "I confirm to delete")  # pressed again: gone
     assert "already deleted" in str(msg) and rest[1] is None and p.id not in str(rest[0])

@@ -339,6 +339,11 @@ class Digest(Record):
     report_path: str | None = None
     created_at: datetime = Field(default_factory=now)
 
+    @property
+    def is_summary(self) -> bool:
+        """A failed run writes a record only to report the failure (email, run report); it has no summary."""
+        return self.status != "failed"
+
 
 class TraceRecord(Record):
     trace_id: str = Field(default_factory=lambda: new_id("trace"))
