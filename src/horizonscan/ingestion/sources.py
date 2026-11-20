@@ -21,7 +21,7 @@ from bs4 import BeautifulSoup
 from ..config import get_config, get_secret
 from ..schemas import Item, Profile, SearchPlan, SourceQuery
 from ..storage import Storage, get_storage
-from .http import CircuitBreaker, PoliteFetcher, RateLimiter, SourceError, get, get_json, log_request
+from .http import CircuitBreaker, PoliteFetcher, RateLimiter, SourceError, get, get_json, log_request, report
 
 log = logging.getLogger("horizonscan.sources")
 
@@ -201,12 +201,17 @@ class ArxivClient(SourceClient):
             self._limiter = RateLimiter("arxiv", float(_arxiv_cfg().get("interval_seconds", 3.0)))
         return self._limiter
 
-    def build_query(self, q: SourceQuery, profile: Profile) -> str:
+    def build_query(self, q: SourceQuery, profile: Profile, start: datetime | None = None,
+                    end: datetime | None = None) -> str:
+        """The search_query. With a window, arXiv itself keeps to papers submitted in it (submittedDate, GMT), so the
+        results are the window's papers, not just the newest ones whatever their date."""
         terms = " OR ".join(f'all:"{t}"' if " " in t else f"all:{t}" for t in q.terms[:8])
         query = f"({terms})"
         cats = [c.strip() for c in q.qualifiers.get("categories", "").split(",") if c.strip()]
         if cats:
             query += " AND (" + " OR ".join(f"cat:{c}" for c in cats) + ")"
+        if start is not None and end is not None:
+            query += f" AND submittedDate:[{_arxiv_stamp(start)} TO {_arxiv_stamp(end, round_up=True)}]"
         for x in profile.exclude[:5]:
             query += f' ANDNOT all:"{x}"'
         return query
@@ -221,7 +226,7 @@ class ArxivClient(SourceClient):
 
     def harvest(self, ctx: HarvestContext) -> list[Item]:
         q = ctx.query(self.name)
-        entries = self.search(self.build_query(q, ctx.profile), ctx.max_items * 2)
+        entries = self.search(self.build_query(q, ctx.profile, ctx.window_start, ctx.window_end), ctx.max_items * 2)
         items = [self.to_item(e, ctx.run_id) for e in entries]
         return [i for i in items if i and ctx.in_window(i.published_at) and not ctx.excluded(i.title + i.summary)][: ctx.max_items]
 
@@ -248,6 +253,16 @@ class ArxivClient(SourceClient):
             if item and _similar_title(item.title, title):
                 return item
         return None
+
+
+def _arxiv_stamp(dt: datetime, round_up: bool = False) -> str:
+    """arXiv's date form, YYYYMMDDHHMM in GMT. The window's end rounds up to the next minute, so papers submitted
+    in its last seconds are not left out (harvest still keeps only those inside the window)."""
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc)
+    if round_up and (dt.second or dt.microsecond):
+        dt = dt.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    return dt.strftime("%Y%m%d%H%M")
 
 
 def _arxiv_cfg() -> dict:
@@ -482,7 +497,9 @@ class OpenReviewClient(SourceClient):
         except Exception as exc:  # noqa: BLE001
             raise SourceError(f"openreview: {exc}") from exc
         items: dict[str, Item] = {}
-        for term in q.terms[:3]:
+        terms = q.terms[:3]
+        for n_term, term in enumerate(terms, 1):
+            report(f"searching OpenReview for term {n_term} of {len(terms)}, waiting for the reply")
             try:
                 # Search is ranked by relevance, not date, so ask for many and filter to the window.
                 # The openreview-py client makes this request itself, so it is logged here for dry runs.

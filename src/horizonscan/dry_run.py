@@ -34,7 +34,7 @@ import numpy as np
 
 from .config import get_config, get_secret, missing_required_keys, smtp_configured, source_available
 from .schemas import Item, Profile, Run, SearchPlan
-from .ingestion.http import REQUEST_LOG
+from .ingestion.http import PROGRESS, REQUEST_LOG
 from .storage import Storage, get_storage, use_storage
 
 
@@ -58,6 +58,7 @@ class SourceCheck:
     on_topic_items: list[dict] = field(default_factory=list)  # title, url, similarity
     off_topic_items: list[dict] = field(default_factory=list)
     item_list: list[dict] = field(default_factory=list)  # title, url: everything found (capped)
+    note: str = ""  # while searching: what the source is doing now (waiting its turn, retrying after a 429, ...)
 
 
 SAVED_FIELDS = ("status", "items", "expanded", "on_topic", "samples", "error", "seconds", "checked_at", "sig",
@@ -284,11 +285,16 @@ def _harvest(profile: Profile, plan: SearchPlan, out: DryRun, clients: dict | No
                     one = Profile.model_validate({**profile.model_dump(exclude={"fingerprint"}), "sources": [source]})
                     res = IngestResult()
                     sent: list[dict] = []
+                    check.requests = sent  # filled as requests go, so the page shows them while it searches
+                    check.note = "starting"
                     token = REQUEST_LOG.set(sent)  # per thread: each source lists only what it sent
+                    watch = PROGRESS.set(lambda note: setattr(check, "note", note))
                     try:
                         got = worker.harvest(one, plan, run, start, end, res)
                     finally:
+                        PROGRESS.reset(watch)
                         REQUEST_LOG.reset(token)
+                        check.note = ""
                     check.requests = sent
                     check.seconds = round(time.monotonic() - t0, 1)
                     check.checked_at = datetime.now(timezone.utc).isoformat(timespec="seconds")

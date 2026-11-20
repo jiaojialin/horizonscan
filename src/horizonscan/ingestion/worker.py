@@ -24,7 +24,7 @@ from ..checkpoint import HOPS, Checkpoint, seeds_signature
 from ..schemas import Chunk, Item, Profile, ReviewCase, Run, SearchPlan
 from ..storage import Storage, get_storage
 from ..retrieval.store import VectorStore, get_store
-from . import holdback
+from . import holdback, http
 from .chunking import chunk_item, embed_text
 from .dedup import merge_by_id, near_duplicates
 from .discovery import citation_hops, harvest_with_expansion
@@ -105,19 +105,33 @@ class Worker:
             act.item(source, activity.RUNNING)
             act.progress(len(names))
             own = replace(ctx, plan=ctx.plan.model_copy(deep=True))  # query expansion edits the plan it gets
-            with timed(run.run_id, "harvest", "worker", storage=self.storage) as tr:
-                try:
-                    got, expanded = harvest_with_expansion(self.clients[source], own)
-                except (SourceError, Exception) as exc:  # noqa: BLE001 - one source never stops the run
-                    msg = str(exc)[:300]
-                    tr["error"], tr["detail"] = msg, f"{source}: failed"
-                    # Marked here, before this thread takes the next source, so the live list never shows
-                    # more sources running than there are threads.
-                    act.item(source, activity.FAILED, msg[:120])
-                    act.progress(len(names))
-                    return source, None, False, msg
-                tr["detail"] = f"{source}: {len(got)} items{' (expanded)' if expanded else ''}"
-                tr["output_ids"] = [i.item_id for i in got][:200]
+            outer = http.PROGRESS.get()  # a dry run watching this source too
+
+            def show(note: str) -> None:
+                act.item(source, activity.RUNNING, note[:120])
+                if outer is not None:
+                    outer(note)
+            token = http.PROGRESS.set(show)
+            try:
+                with timed(run.run_id, "harvest", "worker", storage=self.storage) as tr:
+                    try:
+                        got, expanded = harvest_with_expansion(self.clients[source], own)
+                    except (SourceError, Exception) as exc:  # noqa: BLE001 - one source never stops the run
+                        msg = str(exc)[:300]
+                        tr["error"], tr["detail"] = msg, f"{source}: failed"
+                        failed = msg
+                    else:
+                        failed = None
+                        tr["detail"] = f"{source}: {len(got)} items{' (expanded)' if expanded else ''}"
+                        tr["output_ids"] = [i.item_id for i in got][:200]
+            finally:
+                http.PROGRESS.reset(token)  # a reused thread never carries this source's notes to the next one
+            if failed is not None:
+                # Marked here, before this thread takes the next source, so the live list never shows
+                # more sources running than there are threads.
+                act.item(source, activity.FAILED, failed[:120])
+                act.progress(len(names))
+                return source, None, False, failed
             act.item(source, activity.DONE, f"{len(got)} items{', terms widened' if expanded else ''}")
             act.progress(len(names))
             return source, got, expanded, None
