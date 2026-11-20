@@ -11,6 +11,7 @@ import contextvars
 import hashlib
 import json
 import logging
+import os
 import random
 import threading
 import time
@@ -163,6 +164,10 @@ def get(url: str, *, params: dict | None = None, headers: dict | None = None, re
             kind = type(exc).__name__  # the note names only the error type, never its text
             if isinstance(exc, httpx.TimeoutException) and wait_after_timeout:
                 wait = float(wait_after_timeout)
+                if limiter is not None:
+                    # Every later request to this service (this run's next search, other processes) waits too,
+                    # also after the last attempt, when this call raises instead of sleeping.
+                    limiter.hold(wait)
         else:
             if resp.status_code < 400:
                 return resp
@@ -215,6 +220,16 @@ class RateLimiter:
             self.stamp.write_text(repr(time.time()))
             return wait
 
+    def hold(self, seconds: float) -> None:
+        """No request for `seconds` from now, in any process (never shortens a hold already in place)."""
+        with self.lock:
+            try:
+                last = float(self.stamp.read_text())
+            except (OSError, ValueError):
+                last = 0.0
+            # acquire() lets the next request go at last + interval.
+            self.stamp.write_text(repr(max(last, time.time() + float(seconds) - self.interval)))
+
 
 class CircuitBreaker:
     """Stops calling a service after repeated overload failures, for a cooldown, across runs.
@@ -244,13 +259,17 @@ class CircuitBreaker:
         return data if isinstance(data, dict) else {}
 
     def _save(self, state: dict) -> None:
-        if state:
-            self.path.write_text(json.dumps(state))
-        else:
+        """Atomic: written to a temporary file, then renamed over the old one, so no reader sees a partial file."""
+        if not state:
             self.path.unlink(missing_ok=True)
+            return
+        tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(state))
+        os.replace(tmp, self.path)
 
     def check(self) -> None:
-        open_until = float(self._state().get("open_until") or 0)
+        with self.lock:
+            open_until = float(self._state().get("open_until") or 0)
         if open_until > time.time():
             until = datetime.fromtimestamp(open_until, tz=timezone.utc).astimezone().strftime("%H:%M")
             raise SourceError(f"{self.name}: paused after repeated overload errors (429, 5xx or no answer), "

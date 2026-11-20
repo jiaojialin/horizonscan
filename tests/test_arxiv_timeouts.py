@@ -110,3 +110,36 @@ def test_a_bad_request_does_not_count(isolated, net):
         with pytest.raises(SourceError):
             ArxivClient().search("all:agents", 10)
     assert CircuitBreaker("arxiv", 2, 1800)._state() == {}
+
+
+def test_a_timeout_holds_the_service_for_every_later_request(isolated, monkeypatch):
+    """Even when the last attempt times out and the call raises, the next request anywhere waits ~60 s."""
+    sleeps: list[float] = []
+    monkeypatch.setattr(http.time, "sleep", lambda s: sleeps.append(s))
+
+    class C:
+        def get(self, url, params=None, headers=None, timeout=None):
+            raise httpx.ReadTimeout("slow")
+    monkeypatch.setattr(http, "client", lambda: C())
+    with pytest.raises(SourceError):
+        http.get("https://export.arxiv.org/api/query", retries=0, limiter=RateLimiter("arxiv", 3.0),
+                 wait_after_timeout=60.0)
+    assert sleeps == []  # the failing call itself does not sleep
+    waited = RateLimiter("arxiv", 3.0).acquire()  # another search, or another process
+    assert 59.0 <= waited <= 60.0
+
+
+def test_hold_never_shortens_a_longer_hold(isolated, monkeypatch):
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    lim = RateLimiter("svc", 3.0)
+    lim.hold(120)
+    lim.hold(10)
+    assert RateLimiter("svc", 3.0).acquire() >= 119
+
+
+def test_breaker_never_reads_a_half_written_file(isolated):
+    br = CircuitBreaker("svc", 1, 600)
+    br.failure(SourceError("busy", status=429, overload=True))
+    assert not list(br.path.parent.glob("svc.breaker.json.*.tmp"))  # written whole, then renamed into place
+    with pytest.raises(SourceError, match="paused"):
+        CircuitBreaker("svc", 1, 600).check()
