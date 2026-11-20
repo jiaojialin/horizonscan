@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import importlib
+
 import dash
 import numpy  # noqa: F401 - see below
 from dash import Input, Output, dcc, html
@@ -20,7 +22,15 @@ from .pages import digests, evaluation, profiles, review, runs, setup, welcome
 # numpy is imported here, once, before the server starts its request threads. Otherwise the first import can
 # happen lazily in one thread (a dry run, an embedding) while plotly, drawing a chart in another request, finds the
 # half-loaded module in sys.modules (plotly checks sys.modules without importing) and fails with "partially
-# initialized module 'numpy' has no attribute 'ndarray'".
+# initialized module 'numpy' has no attribute 'ndarray'". plotly checks pandas and PIL.Image the same way, and
+# pandas is loaded lazily too (by `datasets`, for the Arena source), so both are loaded up front as well when
+# installed ("partially initialized module 'pandas' has no attribute 'NaT'").
+PLOTLY_CHECKED_MODULES = ("pandas", "PIL.Image")
+for _name in PLOTLY_CHECKED_MODULES:
+    try:
+        importlib.import_module(_name)
+    except ImportError:  # optional: plotly simply skips a module that is not installed
+        pass
 
 PAGES = [  # in sidebar order; the last one (Settings) sits at the bottom
     ("/", "Summary", digests),

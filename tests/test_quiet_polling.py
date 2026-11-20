@@ -54,3 +54,13 @@ def test_web_app_loads_numpy_before_serving():
     code = ("import sys, horizonscan.web.app; np = sys.modules.get('numpy'); "
             "assert np is not None and hasattr(np, 'ndarray')")
     subprocess.run([sys.executable, "-c", code], check=True, env=None)
+
+
+def test_web_app_loads_what_plotly_checks_before_serving():
+    """plotly also reads pandas and PIL.Image from sys.modules; a half-loaded pandas broke a callback ('NaT')."""
+    code = ("import importlib.util as u, sys, horizonscan.web.app\n"
+            "for name, attr in (('pandas', 'NaT'), ('PIL.Image', 'Image')):\n"
+            "    if u.find_spec(name.split('.')[0]) is None: continue\n"
+            "    m = sys.modules.get(name)\n"
+            "    assert m is not None and hasattr(m, attr), name")
+    subprocess.run([sys.executable, "-c", code], check=True, env=None)
