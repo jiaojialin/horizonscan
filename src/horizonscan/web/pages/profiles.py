@@ -497,6 +497,8 @@ def dry_view(d):
                                                             "terms."), className="hint"))
         elif c.error:
             result.append(html.Div(c.error, className="hint"))
+        elif c.status == "running" and getattr(c, "note", ""):
+            result.append(html.Div(c.note, className="hint"))
         if c.expanded:
             result.append(html.Div("Few results, so the expansion terms were used too.", className="hint"))
         rows.append(html.Tr([html.Td(html.B(c.source)), html.Td(result), html.Td(_sent_cell(c)),

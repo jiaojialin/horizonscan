@@ -5,7 +5,7 @@ import logging
 
 from ..config import get_config
 from ..schemas import Item, SourceQuery
-from .http import SourceError
+from .http import SourceError, report
 from .sources import HarvestContext, SemanticScholarClient, SourceClient
 
 log = logging.getLogger("horizonscan.discovery")
@@ -36,6 +36,7 @@ def harvest_with_expansion(client: SourceClient, ctx: HarvestContext) -> tuple[l
     terms = expanded_terms(ctx, client.name)
     if not terms:
         return items, False
+    report(f"only {len(items)} found; searching again with wider terms")
     q = ctx.query(client.name)
     original = ctx.plan.queries
     ctx.plan.queries = [x for x in original if x.source != client.name] + [

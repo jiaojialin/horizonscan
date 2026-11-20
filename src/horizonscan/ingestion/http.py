@@ -16,7 +16,7 @@ import time
 import zlib
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
@@ -103,6 +103,23 @@ REQUEST_LOG: contextvars.ContextVar[list | None] = contextvars.ContextVar("reque
 SECRET_PARAM = ("key", "token", "secret", "password", "auth")
 
 
+# A run or dry run sets this, per source thread, to a function that shows a short live note on that source's row:
+# waiting for the service's turn, waiting for the reply, a retry and how long it waits. Notes never hold
+# parameters or headers, so no key can reach them.
+PROGRESS: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.ContextVar("progress", default=None)
+
+
+def report(note: str) -> None:
+    """Show a live note for the current source, if a run or dry run is watching. Never raises."""
+    show = PROGRESS.get()
+    if show is None:
+        return
+    try:
+        show(note)
+    except Exception:  # noqa: BLE001 - a progress note must never break a request
+        log.debug("progress note failed", exc_info=True)
+
+
 def log_request(url: str, params: dict | None = None, kind: str = "api") -> None:
     sink = REQUEST_LOG.get()
     if sink is None or len(sink) >= 200:
@@ -125,10 +142,14 @@ def get(url: str, *, params: dict | None = None, headers: dict | None = None, re
     max_after = float(cfg["retry_after_max_seconds"])
     last, status, overload = "", None, False
     log_request(url, params)
+    host = httpx.URL(url).host
     for attempt in range(retries + 1):
         wait = None
+        tries = f" (attempt {attempt + 1} of {retries + 1})" if attempt else ""
         if limiter is not None:
+            report(f"waiting its turn at {host}: one request every {limiter.interval:g} s{tries}")
             limiter.acquire()
+        report(f"request sent to {host}, waiting for the reply{tries}")
         try:
             resp = client().get(url, params=params, headers=headers)
         except httpx.HTTPError as exc:
@@ -148,6 +169,8 @@ def get(url: str, *, params: dict | None = None, headers: dict | None = None, re
         if attempt < retries:
             delay = wait if wait is not None else backoff_delay(attempt, base=backoff)
             log.info("retry %s in %.1fs after %s", url.split("?")[0], delay, last)
+            report(f"{host} answered {last.split(':')[0]}; trying again in {delay:.0f} s "
+                   f"(attempt {attempt + 2} of {retries + 1})")
             time.sleep(delay)
     raise SourceError(redact(f"{url.split('?')[0]}: {last}"), status=status, overload=overload)
 
