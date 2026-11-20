@@ -1208,10 +1208,12 @@ def register(app):
                   Output("topics-flash", "children", allow_duplicate=True),
                   Output("profile-table", "children", allow_duplicate=True),
                   Output("pick-profile", "data", allow_duplicate=True), Output("tick", "data", allow_duplicate=True),
+                  Output("adding", "data", allow_duplicate=True),
                   Input("delete-confirm-go", "n_clicks"), State("pick-profile", "data"), State("tick", "data"),
                   prevent_initial_call=True)
     def do_delete(n, pid, tick):
-        return delete_confirmed(n, pid, tick)
+        out = delete_confirmed(n, pid, tick)
+        return *out, (False if out[3] is None else no_update)  # closed: not adding either
 
     @app.callback(Output("plan-result", "children", allow_duplicate=True),
                   Output("profile-table", "children", allow_duplicate=True),
@@ -1362,11 +1364,13 @@ def register(app):
                   Output("pick-profile", "data"),
                   Output("draft-yaml", "value", allow_duplicate=True), Output("draft-saved", "data", allow_duplicate=True),
                   Output("tick", "data", allow_duplicate=True), Output("just-saved", "data"),
+                  Output("adding", "data", allow_duplicate=True),
                   Input("save-draft", "n_clicks"), State("draft-yaml", "value"), State("overwrite", "value"),
                   State("pick-profile", "data"), State("tick", "data"), prevent_initial_call=True)
     def save(_n, text, overwrite, picked, tick):
         msg, res = save_outcome(text, overwrite, picked)
         if res is None:
-            return msg, no_update, no_update, no_update, no_update, no_update, no_update
+            return msg, no_update, no_update, no_update, no_update, no_update, no_update, no_update
         saved = to_yaml(res.profile)
-        return msg, profile_table(), res.profile.id, saved, saved, (tick or 0) + 1, res.profile.id
+        # The new topic is open now, so the page is no longer adding one (Delete or Close later closes the card).
+        return msg, profile_table(), res.profile.id, saved, saved, (tick or 0) + 1, res.profile.id, False
