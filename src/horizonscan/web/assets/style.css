@@ -346,3 +346,9 @@ html body .seg-radio input { position: absolute; opacity: 0; pointer-events: non
   border-radius: 10px; border: 1px solid currentColor; }
 .digest-badge.ok { color: var(--ok); } .digest-badge.warn { color: var(--warn); } .digest-badge.bad { color: var(--bad); }
 .digest-mark { margin-right: 4px; }
+
+/* Topic assistant: who gets the summaries (the default address from Settings, or another) */
+.notify-pick { margin: 4px 0 10px; }
+.notify-pick .row { align-items: center; gap: 10px; }
+.notify-pick input[type="email"] { max-width: 340px; }
+.notify-pick input:disabled { opacity: .5; }

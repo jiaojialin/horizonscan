@@ -18,6 +18,7 @@ from ...runner import active_run, start_run
 from ...scheduler import next_due
 from ...schemas import MAX_CADENCE_DAYS, Digest, Run
 from ...storage import get_storage
+from ...notify.recipient import check_address, get_default_recipient
 
 STATUS_CLASS = {"approved": "ok", "needs approval": "warn", "changed since approval": "warn", "no plan": "muted",
                 "rejected": "bad"}
@@ -127,7 +128,100 @@ def chat_view(messages: list[dict]):
     return [_bubble("assistant", WELCOME)] + [_bubble(m["role"], _shown(m)) for m in messages]
 
 
-def form_fields():
+def notify_pick_children(default: str | None, choice: str | None = None, other: str = ""):
+    """The 'Send summaries to' controls for the default address as it is now in Settings.
+
+    Redrawn whenever a topic opens in the chat (and when Send finds the default gone), so a default saved or
+    removed in Settings after this page opened never leaves a hidden or stale choice.
+    """
+    if choice is None or (choice == "default" and not default):
+        choice = "default" if default else "other"
+    options = ([{"label": f" The default, {default}", "value": "default"}] if default else []) + \
+              [{"label": " Another address" if default else " This address", "value": "other"}]
+    hint = (["Change or remove the default in ", dcc.Link("Settings", href="/settings"), "."] if default else
+            ["Leave it empty and the assistant asks. Set a default address in ",
+             dcc.Link("Settings", href="/settings"), " so you need not type it every time."])
+    return [
+        html.Label("Send summaries to"),
+        html.Div(className="row", children=[
+            dcc.RadioItems(id="notify-choice", options=options, value=choice,
+                           inline=True, inputStyle={"marginRight": "4px"}, labelStyle={"marginRight": "14px"},
+                           style={} if default else {"display": "none"}),
+            dcc.Input(id="notify-other", type="email", placeholder="you@example.com", className="grow",
+                      debounce=True, value=other, disabled=choice == "default")]),
+        html.Div(hint, className="muted")]
+
+
+def notify_choice_view(default: str | None):
+    """'Send summaries to' above the chat: the default address from Settings, or another one."""
+    return html.Div(id="notify-pick", className="notify-pick", children=notify_pick_children(default))
+
+
+def chosen_notify(choice: str | None, other: str | None) -> tuple[str | None, str | None]:
+    """(address, problem) for the 'Send summaries to' pick. No address means the assistant asks for one."""
+    if choice == "default":
+        default = get_default_recipient()
+        if default:
+            return default, None
+        return None, "The default address was removed in Settings. Type an address, or leave it empty to be asked."
+    if not (other or "").strip():
+        return None, None
+    try:
+        return check_address(other), None
+    except ValueError as exc:
+        return None, f"Send summaries to: {exc}. Fix it, or leave it empty to be asked."
+
+
+def notify_pick_for(notify: str | None) -> tuple[str, str]:
+    """(choice, other address) that show an existing topic's own notify address in the pick."""
+    default = get_default_recipient()
+    if default and notify == default:
+        return "default", ""
+    return "other", notify or ""
+
+
+def with_notify(text: str | None, address: str | None):
+    """The draft YAML with its notify line set to the picked address; no_update when nothing changes."""
+    import re
+
+    if not address or not (text or "").strip():
+        return no_update
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return no_update
+    if not isinstance(data, dict) or data.get("notify") == address:
+        return no_update
+    line = yaml.safe_dump({"notify": address}, allow_unicode=True, width=1000).strip()  # quoted when needed
+    # The top-level notify key and any indented lines that continue its value.
+    pattern = re.compile(r"^notify:.*(?:\n[ \t]+.*)*$", flags=re.M)
+    if pattern.search(text):
+        return pattern.sub(lambda _m: line, text, count=1)  # a function, so the address is never a regex
+    return text.rstrip("\n") + "\n" + line + "\n"
+
+
+def stale_pick(choice: str | None, other: str | None):
+    """After Send: redraw the pick when its default was removed in Settings, so the address box opens."""
+    if choice == "default" and not get_default_recipient():
+        return notify_pick_children(None, "other", other or "")
+    return no_update
+
+
+def notify_draft_update(choice, other, text):
+    """Changing 'Send summaries to': (draft YAML with the new notify line, note under the chat).
+
+    A malformed address is said at once, so it is not mistaken for saved; the draft keeps its address.
+    """
+    address, problem = chosen_notify(choice, other)
+    if problem:
+        return no_update, html.Span(problem, className="warn")
+    new = with_notify(text, address)
+    if new is no_update:
+        return no_update, no_update
+    return new, html.Span(f"Draft updated: summaries go to {address}. Not saved yet.", className="ok")
+
+
+def form_fields(default_notify: str | None = None):
     return html.Div([
         html.Div(className="row", children=[
             html.Div(className="grow", children=[html.Label("id (file name)"), dcc.Input(id="f-id", type="text")]),
@@ -146,7 +240,8 @@ def form_fields():
                 id="f-cadence", options=CADENCE_OPTIONS, value="weekly", clearable=False)]),
             html.Div(className="grow", children=[html.Label("custom: every N days"), dcc.Input(
                 id="f-cadence-days", type="number", min=1, max=MAX_CADENCE_DAYS, step=1, placeholder="e.g. 3")]),
-            html.Div(className="grow", children=[html.Label("notify (email)"), dcc.Input(id="f-notify", type="email")])]),
+            html.Div(className="grow", children=[html.Label("notify (email)"), dcc.Input(id="f-notify", type="email",
+                                                                              value=default_notify)])]),
         html.Button("Use form as draft", id="form-to-draft", className="btn", style={"marginTop": "10px"}),
     ])
 
@@ -763,6 +858,7 @@ def _step_class(state: str, open_: bool) -> str:
 
 def layout(_search: str = ""):
     panel = lambda i, kids: html.Div(id=f"panel-{i}", className="step-panel", children=kids)  # noqa: E731
+    default_notify = get_default_recipient()
     return html.Div([
         dcc.Store(id="chat-store", data={"messages": [], "calls": 0, "draft": ""}),
         dcc.Store(id="step", data=None),
@@ -808,6 +904,7 @@ def layout(_search: str = ""):
                         html.P("Chat with the assistant to draft a topic (for an open topic, click Change with the "
                                "assistant). It drafts the YAML below; you save it.", className="muted",
                                style={"margin": "10px 0 6px"}),
+                        notify_choice_view(default_notify),
                         html.Div(id="chat-log", className="chat", children=chat_view([])),
                         html.Div(className="chat-compose", children=[
                             dcc.Textarea(id="chat-input", className="grow",
@@ -818,7 +915,7 @@ def layout(_search: str = ""):
                                 html.Button("New chat", id="chat-reset", className="btn")])]),
                         html.Div(id="chat-notes", className="chat-status"),
                     ]),
-                    dcc.Tab(label="Form", value="form", children=[form_fields()]),
+                    dcc.Tab(label="Form", value="form", children=[form_fields(default_notify)]),
                 ])]),
                 dcc.Store(id="draft-saved", data=""),  # the picked profile's YAML as saved, to spot unsaved edits
                 dcc.Store(id="just-saved", data=None),  # the id Save just picked, so picking it keeps the message
@@ -978,8 +1075,11 @@ def chat_status(state, sent: bool):
                      "Answer it in the box above and click Send.", *notes])
 
 
-def chat_turn(trigger, text, data):
-    """The Send / New chat callback body: (store, chat log, status, draft YAML, input value, Send disabled)."""
+def chat_turn(trigger, text, data, choice=None, other=None):
+    """The Send / New chat callback body: (store, chat log, status, draft YAML, input value, Send disabled).
+
+    choice and other are the 'Send summaries to' pick; the address goes to the assistant and into the draft.
+    """
     from ... import profile_assistant as pa
 
     if trigger == "chat-reset":
@@ -987,7 +1087,12 @@ def chat_turn(trigger, text, data):
     if not text or not text.strip():
         return (no_update, chat_view(data["messages"]), html.Span("Type a message first.", className="warn"),
                 no_update, no_update, False)
-    state = pa.ChatState(messages=list(data["messages"]), calls=data["calls"], draft_yaml=data["draft"])
+    notify, problem = chosen_notify(choice, other)
+    if problem:
+        return (no_update, chat_view(data["messages"]), html.Span(problem, className="warn"), no_update, no_update,
+                False)
+    state = pa.ChatState(messages=list(data["messages"]), calls=data["calls"], draft_yaml=data["draft"],
+                         notify=notify)
     before = len(state.messages)
     state = pa.reply(state, text.strip())
     sent = len(state.messages) > before and state.messages[-1]["role"] == "assistant"
@@ -1291,12 +1396,14 @@ def register(app):
                   Output("chat-log", "children", allow_duplicate=True), Output("draft-yaml", "value", allow_duplicate=True),
                   Output("step", "data", allow_duplicate=True), Output("overwrite", "value", allow_duplicate=True),
                   Output("adding", "data", allow_duplicate=True),
+                  Output("notify-pick", "children", allow_duplicate=True),
                   Input("new-profile", "n_clicks"), prevent_initial_call=True)
     def new_profile(n):
         """Add a topic: open the step-by-step flow at step 1 with an empty draft (load_picked clears the rest)."""
         if not n:
-            return (no_update,) * 7
-        return None, {"messages": [], "calls": 0, "draft": ""}, chat_view([]), "", 0, [], True
+            return (no_update,) * 8
+        return (None, {"messages": [], "calls": 0, "draft": ""}, chat_view([]), "", 0, [], True,
+                notify_pick_children(get_default_recipient()))
 
     # Show the user's message and a "Thinking" line at once, in the browser; the reply replaces them.
     app.clientside_callback(
@@ -1331,15 +1438,27 @@ def register(app):
 
     @app.callback(Output("chat-store", "data"), Output("chat-log", "children"), Output("chat-notes", "children"),
                   Output("draft-yaml", "value", allow_duplicate=True), Output("chat-input", "value"),
-                  Output("chat-send", "disabled"),
+                  Output("chat-send", "disabled"), Output("notify-pick", "children", allow_duplicate=True),
                   Input("chat-send", "n_clicks"), Input("chat-reset", "n_clicks"),
-                  State("chat-input", "value"), State("chat-store", "data"), prevent_initial_call=True)
-    def chat(_s, _r, text, data):
-        return chat_turn(ctx.triggered_id, text, data)
+                  State("chat-input", "value"), State("chat-store", "data"),
+                  State("notify-choice", "value"), State("notify-other", "value"), prevent_initial_call=True)
+    def chat(_s, _r, text, data, choice, other):
+        return (*chat_turn(ctx.triggered_id, text, data, choice, other), stale_pick(choice, other))
+
+    @app.callback(Output("notify-other", "disabled"), Input("notify-choice", "value"))
+    def notify_other_box(choice):
+        return choice == "default"
+
+    @app.callback(Output("draft-yaml", "value", allow_duplicate=True),
+                  Output("chat-notes", "children", allow_duplicate=True), Input("notify-choice", "value"),
+                  Input("notify-other", "value"), State("draft-yaml", "value"), prevent_initial_call=True)
+    def notify_into_draft(choice, other, text):
+        return notify_draft_update(choice, other, text)
 
     @app.callback(Output("draft-yaml", "value", allow_duplicate=True), Output("chat-store", "data", allow_duplicate=True),
                   Output("chat-log", "children", allow_duplicate=True), Output("make-tabs", "value"),
                   Output("overwrite", "value", allow_duplicate=True), Output("assist-open", "data", allow_duplicate=True),
+                  Output("notify-pick", "children", allow_duplicate=True),
                   Input("edit-profile", "n_clicks"), State("pick-profile", "data"), State("draft-yaml", "value"),
                   prevent_initial_call=True)
     def edit(n, pid, current):
@@ -1350,12 +1469,13 @@ def register(app):
         from ... import profile_assistant as pa
 
         if not n or not pid:
-            return (no_update,) * 6
+            return (no_update,) * 7
         res = profile_check(current or "")
         base = res.profile if res.ok and res.profile.id == pid else load_profile(pid)
         state = pa.start_from(base)
+        choice, other = notify_pick_for(base.notify)  # the topic's own address, not the default
         return state.draft_yaml, {"messages": state.messages, "calls": 0, "draft": state.draft_yaml}, \
-            chat_view(state.messages), "chat", ["yes"], True
+            chat_view(state.messages), "chat", ["yes"], True, notify_pick_children(get_default_recipient(), choice, other)
 
     @app.callback(Output("draft-yaml", "value", allow_duplicate=True), Output("draft-saved", "data"),
                   Output("overwrite", "value", allow_duplicate=True), Output("assist-open", "data"),

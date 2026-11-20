@@ -6,6 +6,7 @@ from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
 from ...locations import app_home
 from ...config import (ALL_SOURCES, KEYS, SMTP_KEYS, SOURCE_KEYS, key_status, missing_required_keys, save_secrets,
                        smtp_configured, source_available, store_label)
+from ...notify.recipient import clear_default_recipient, get_default_recipient, set_default_recipient
 from ...schemas import Chunk, Item, Run
 from ...storage import get_storage
 
@@ -44,6 +45,29 @@ def test_email_message(to: str | None, result: str):
     detail = result.removeprefix("error: ")
     return html.Span(["Not sent: the mail server refused or could not be reached. Check the host, port, user and "
                       "password. Server said: ", html.Code(detail)], className="bad")
+
+
+def default_recipient_status():
+    default = get_default_recipient()
+    if default:
+        return ["Default: ", html.B(default)]
+    return html.Span("No default address. The topic assistant asks for an address for each new topic.",
+                     className="muted")
+
+
+def recipient_action(trigger, address):
+    """Save or Remove the default recipient: (message, status line, input value, Remove disabled)."""
+    if trigger == "remove-default-recipient":
+        clear_default_recipient()
+        return (html.Span("Removed. Topics already saved keep their own address.", className="ok"),
+                default_recipient_status(), "", True)
+    try:
+        saved = set_default_recipient(address)
+    except ValueError as exc:
+        return html.Span(f"Not saved: {exc}.", className="warn"), no_update, no_update, no_update
+    return (html.Span(f"Saved. New topics send summaries to {saved} unless you pick another address. "
+                      "Topics already saved keep their own address.", className="ok"),
+            default_recipient_status(), saved, False)
 
 
 def _missing_notice():
@@ -135,10 +159,24 @@ def layout(_search: str = ""):
             html.P("Sends one short email through the settings above, so you know they work before a run needs them.",
                    className="muted"),
             html.Div(className="row", children=[
-                dcc.Input(id="test-to", type="email", placeholder="you@example.com", className="grow"),
+                dcc.Input(id="test-to", type="email", placeholder="you@example.com", className="grow",
+                          value=get_default_recipient()),
                 html.Button("Send test email", id="send-test", className="btn", disabled=not smtp_configured())]),
             html.Div(id="test-hint", className="muted", style={"marginTop": "6px"}, children=_test_hint()),
             html.Div(id="test-result", style={"marginTop": "6px"}),
+            html.H3("Default summary recipient"),
+            html.P("The address the topic assistant and the form offer for each new topic, so you need not type it "
+                   "every time; you can still pick another address for a topic. Each topic keeps the address it "
+                   "was saved with: changing or removing the default does not change saved topics.",
+                   className="muted"),
+            html.Div(id="default-recipient-status", children=default_recipient_status()),
+            html.Div(className="row", style={"marginTop": "6px"}, children=[
+                dcc.Input(id="default-recipient", type="email", placeholder="you@example.com", className="grow",
+                          value=get_default_recipient() or ""),
+                html.Button("Save default", id="save-default-recipient", className="btn primary"),
+                html.Button("Remove default", id="remove-default-recipient", className="btn",
+                            disabled=not get_default_recipient())]),
+            html.Div(id="default-recipient-result", style={"marginTop": "6px"}),
         ]),
         html.Div(className="row", style={"alignItems": "flex-start"}, children=[
             html.Div(className="card grow", children=[html.H2("Sources", style={"marginTop": 0}),
@@ -214,6 +252,14 @@ def register(app):
                   State({"type": "key", "name": ALL}, "id"), prevent_initial_call=True)
     def save_email(_n, values, ids):
         return save_email_settings(values, ids)
+
+    @app.callback(Output("default-recipient-result", "children"), Output("default-recipient-status", "children"),
+                  Output("default-recipient", "value"), Output("remove-default-recipient", "disabled"),
+                  Input("save-default-recipient", "n_clicks"), Input("remove-default-recipient", "n_clicks"),
+                  Input("default-recipient", "n_submit"), State("default-recipient", "value"),
+                  prevent_initial_call=True)
+    def default_recipient(_s, _r, _enter, address):
+        return recipient_action(ctx.triggered_id, address)
 
     @app.callback(Output("test-result", "children"), Input("send-test", "n_clicks"), State("test-to", "value"),
                   prevent_initial_call=True)
