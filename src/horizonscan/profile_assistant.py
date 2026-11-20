@@ -47,7 +47,8 @@ Profile fields:
   previous one ended
 - cadence: daily, weekly or custom. For any other interval ("every 3 days", "twice a week" -> every 3 or 4
   days), use cadence: custom plus cadence_days: the number of days between runs (1 to 365)
-- notify: the email address for run notices
+- notify: the email address for run notices. When the conversation says which address the user chose, use
+  exactly that address and do not ask for one.
 
 Rules:
 - Pick sources only from the list above. Use all of them unless the user says otherwise.
@@ -66,6 +67,7 @@ class ChatState:
     draft_yaml: str = ""
     check: CheckResult | None = None
     notes: list[str] = field(default_factory=list)
+    notify: str | None = None  # the address the user picked above the chat (the default or another); None: ask
 
 
 def _user_urls(state: ChatState) -> set[str]:
@@ -85,6 +87,9 @@ def enforce_rules(draft_yaml: str, state: ChatState) -> tuple[str, list[str]]:
     if not isinstance(data, dict):
         return draft_yaml, []
     notes = []
+    if state.notify and data.get("notify") != state.notify:
+        data["notify"] = state.notify
+        notes.append(f"Summaries go to {state.notify}, the address picked above the chat.")
     sources = data.get("sources") or []
     bad = [s for s in sources if s not in ALL_SOURCES]
     if bad:
@@ -120,7 +125,9 @@ def reply(state: ChatState, user_message: str, llm: LLM | None = None) -> ChatSt
         return state
     state.messages.append({"role": "user", "content": user_message})
     feeds = "\n".join(f"- {u} ({k})" for u, k in default_feeds())
-    convo = [{"role": "user", "content": f"Default feeds:\n{feeds}"},
+    chosen = (f"\n\nThe user chose to send summaries to {state.notify}: use it as notify, and do not ask for an "
+              "email address." if state.notify else "")
+    convo = [{"role": "user", "content": f"Default feeds:\n{feeds}{chosen}"},
              {"role": "assistant", "content": "Noted. Describe the topic."}] + state.messages
     state.calls += 1
     try:
