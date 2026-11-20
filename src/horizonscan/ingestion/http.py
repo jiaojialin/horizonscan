@@ -113,11 +113,12 @@ def log_request(url: str, params: dict | None = None, kind: str = "api") -> None
 
 
 def get(url: str, *, params: dict | None = None, headers: dict | None = None, retries: int | None = None,
-        backoff: float | None = None) -> httpx.Response:
+        backoff: float | None = None, limiter: "RateLimiter | None" = None) -> httpx.Response:
     """GET an API endpoint, retrying 429, 5xx, timeouts and connection errors.
 
     Waits follow the server's Retry-After when it sends one (capped), else exponential backoff with
-    full jitter. Raises SourceError on failure.
+    full jitter. With a limiter, every attempt (retries too) first waits for the service's spacing.
+    Raises SourceError on failure.
     """
     cfg = get_config().http
     retries = int(cfg["max_retries"] if retries is None else retries)
@@ -126,6 +127,8 @@ def get(url: str, *, params: dict | None = None, headers: dict | None = None, re
     log_request(url, params)
     for attempt in range(retries + 1):
         wait = None
+        if limiter is not None:
+            limiter.acquire()
         try:
             resp = client().get(url, params=params, headers=headers)
         except httpx.HTTPError as exc:
