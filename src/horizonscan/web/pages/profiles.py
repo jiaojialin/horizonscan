@@ -535,6 +535,9 @@ def cadence_picked(pid, cadence, days, tick):
     return html.Span(f"Cadence set to {p.cadence_label}.", className="ok"), (tick or 0) + 1
 
 
+DELETE_PHRASE = "I confirm to delete"
+
+
 def _count(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
@@ -542,17 +545,24 @@ def _count(n: int, one: str, many: str) -> str:
 def delete_question(p, st=None):
     """What Delete will remove, shown before it does."""
     st = st or get_storage()
-    runs, digests = st.count(Run, profile_id=p.id), st.count(Digest, profile_id=p.id)
+    runs = st.count(Run, profile_id=p.id)
+    digests = sum(d.is_summary for d in st.find(Digest, profile_id=p.id))  # a failed run made no summary
     busy = active_run(p.id, st)
     return html.Div([
         html.B(f"Delete the topic {p.name} ({p.id})?"),
         html.P(f"A run is {busy.status} now: wait for it to finish before deleting.", className="warn",
                style={"margin": "6px 0 0"}) if busy else None,
-        html.P(f"This removes its file, its plan, {_count(runs, 'run', 'runs')} with their history, "
+        html.P(f"This removes its file, its plan, {_count(runs, 'run', 'runs')} with {'its' if runs == 1 else 'their'} history, "
                f"{_count(digests, 'summary', 'summaries')} and your ratings for it. Items already fetched stay cached for other topics. This cannot be "
                "undone.", style={"margin": "6px 0 0"}),
         html.P("To only stop it running, turn its schedule off in step 3 instead.", className="muted",
-               style={"margin": "6px 0 0"})])
+               style={"margin": "6px 0 0"}),
+        html.P(["To delete it, type ", html.B(DELETE_PHRASE), " in the box below."], style={"margin": "8px 0 0"})])
+
+
+def delete_phrase_ok(typed) -> bool:
+    """The typed confirmation matches DELETE_PHRASE (spaces around it and letter case do not matter)."""
+    return " ".join(str(typed or "").split()).lower() == DELETE_PHRASE.lower()
 
 
 def clone_clicked(n, pid, tick):
@@ -573,12 +583,16 @@ def clone_clicked(n, pid, tick):
     return msg, profile_table(), copy.id, (tick or 0) + 1
 
 
-def delete_confirmed(n, pid, tick):
-    """(confirm style, message, table, picked, tick) after Delete in the confirmation."""
+def delete_confirmed(n, pid, tick, typed=None):
+    """(confirm style, message, table, picked, tick) after Delete in the confirmation. Nothing is deleted unless the
+    confirmation phrase was typed (the button is also disabled until then)."""
     from ...profiles import delete_profile
 
     if not n or not pid:
         return no_update, no_update, no_update, no_update, no_update
+    if not delete_phrase_ok(typed):
+        return no_update, html.Span(f"Not deleted: type {DELETE_PHRASE} to confirm.", className="warn"), \
+            no_update, no_update, no_update
     if not profile_path(pid).exists():  # e.g. deleted in another tab
         return {"display": "none"}, html.Span(f"The topic {pid} is already deleted.", className="warn"), \
             profile_table(), None, no_update
@@ -621,10 +635,18 @@ DIGEST_MARK = {"ok": "✓", "warn": "!", "bad": "✕"}
 
 
 def digest_view(p):
-    """The profile's summaries, newest first, each marked green (ok), amber (needs a look) or red (failed)."""
-    digests = sorted(get_storage().find(Digest, profile_id=p.id), key=lambda d: d.created_at, reverse=True)
+    """The topic's summaries, newest first, each marked green (ok), amber (needs a look) or red (rejected).
+
+    A failed run made no summary, so it is not listed; a line says how many runs failed and links to Runs."""
+    st = get_storage()
+    digests = sorted((d for d in st.find(Digest, profile_id=p.id) if d.is_summary), key=lambda d: d.created_at,
+                     reverse=True)
+    failed = sum(1 for r in st.find(Run, profile_id=p.id) if r.mode == "full" and r.status == "failed")
+    failed_note = html.P([f"{_count(failed, 'run', 'runs')} failed and made no summary. ",
+                          dcc.Link("See the Runs page", href="/runs"), "."], className="warn") if failed else None
     if not digests:
-        return html.P("No summary yet. It appears here after the first run finishes.", className="muted")
+        return html.Div([html.P("No summary yet. It appears here after a run finishes.", className="muted"),
+                         failed_note])
     rows = []
     for d in digests[:8]:
         label, kind = DIGEST_STATUS.get(d.status, (d.status.replace("_", " ").capitalize(), "warn"))
@@ -633,7 +655,7 @@ def digest_view(p):
                       className=f"digest-badge {kind}"),
             dcc.Link(_fmt(d.created_at), href=f"/?digest={d.digest_id}"),
             html.Div(d.summary[:160] + ("…" if len(d.summary) > 160 else ""), className="muted")]))
-    return html.Ul(rows, className="digest-list")
+    return html.Div([html.Ul(rows, className="digest-list"), failed_note])
 
 
 # ---------------------------------------------------------------- the workflow strip
@@ -659,7 +681,8 @@ def workflow_state(profile_id: str | None) -> tuple[list[str], list[str]]:
     ps = plan_status(p, st)
     plan = latest_plan(p.id, st)
     runs = [r for r in st.find(Run, profile_id=p.id) if r.mode == "full"]
-    digests = st.find(Digest, profile_id=p.id)
+    digests = [d for d in st.find(Digest, profile_id=p.id) if d.is_summary]  # a failed run made no summary
+    failed_runs = sum(1 for r in runs if r.status == "failed")
     states, notes = ["done"], [p.name]
     if ps == "approved":
         states.append("done")
@@ -689,13 +712,18 @@ def workflow_state(profile_id: str | None) -> tuple[list[str], list[str]]:
     else:
         states.append("current")
         notes.append("Turn the schedule on or run now")
+    failed_part = f"{_count(failed_runs, 'failed run', 'failed runs')}" if failed_runs else ""
     if digests:
         good = sum(1 for d in digests if DIGEST_STATUS.get(d.status, ("", "warn"))[1] == "ok")
         bad = sum(1 for d in digests if DIGEST_STATUS.get(d.status, ("", "warn"))[1] == "bad")
         states.append("blocked" if bad == len(digests) else "done")
-        parts = [f"{good} ok"] + ([f"{bad} failed"] if bad else []) + \
+        parts = [f"{good} ok"] + ([f"{bad} rejected"] if bad else []) + \
                 ([f"{len(digests) - good - bad} to check"] if len(digests) - good - bad else [])
-        notes.append(f"{_count(len(digests), 'summary', 'summaries')}: {', '.join(parts)}")
+        notes.append(f"{_count(len(digests), 'summary', 'summaries')}: {', '.join(parts)}"
+                     + (f"; {failed_part}" if failed_part else ""))
+    elif failed_runs:
+        states.append("blocked")
+        notes.append(f"No summary yet: {failed_part}")
     else:
         states.append("todo")
         notes.append("Waiting for the first run" if states[2] == "done" or busy else "")
@@ -764,7 +792,9 @@ def layout(_search: str = ""):
             html.Div(id="delete-confirm", className="confirm danger", style={"display": "none"}, children=[
                 html.Div(id="delete-confirm-text"),
                 html.Div(className="row", style={"marginTop": "10px"}, children=[
-                    html.Button("Delete", id="delete-confirm-go", className="btn danger"),
+                    dcc.Input(id="delete-confirm-phrase", type="text", placeholder=DELETE_PHRASE, autoComplete="off",
+                              className="grow", debounce=False),
+                    html.Button("Delete", id="delete-confirm-go", className="btn danger", disabled=True),
                     html.Button("Cancel", id="delete-confirm-cancel", className="btn")])]),
             html.Div(style={"marginTop": "12px"}, children=workflow_view(None)),
             # Plan messages sit above the panels, so they stay visible when approval opens step 3.
@@ -1192,17 +1222,23 @@ def register(app):
         return cadence_picked(pid, cadence, days, tick)
 
     @app.callback(Output("delete-confirm", "style"), Output("delete-confirm-text", "children"),
+                  Output("delete-confirm-phrase", "value"),
                   Input("delete-profile", "n_clicks"), Input("delete-confirm-cancel", "n_clicks"),
                   Input("pick-profile", "data"), prevent_initial_call=True)
     def ask_delete(_d, _c, pid):
-        """Delete first says what it will remove and asks to confirm; Cancel or picking another profile hides it."""
-        hide = ({"display": "none"}, no_update)
+        """Delete first says what it will remove and asks for the typed phrase; Cancel or opening another topic hides
+        it. The box starts empty each time."""
+        hide = ({"display": "none"}, no_update, "")
         if ctx.triggered_id != "delete-profile" or not ctx.triggered[0]["value"] or not pid:
             return hide
         try:
-            return {}, delete_question(load_profile(pid))
+            return {}, delete_question(load_profile(pid)), ""
         except (FileNotFoundError, ValueError) as exc:
-            return {}, html.Span(str(exc), className="bad")
+            return {}, html.Span(str(exc), className="bad"), ""
+
+    @app.callback(Output("delete-confirm-go", "disabled"), Input("delete-confirm-phrase", "value"))
+    def phrase_typed(typed):
+        return not delete_phrase_ok(typed)
 
     @app.callback(Output("delete-confirm", "style", allow_duplicate=True),
                   Output("topics-flash", "children", allow_duplicate=True),
@@ -1210,9 +1246,9 @@ def register(app):
                   Output("pick-profile", "data", allow_duplicate=True), Output("tick", "data", allow_duplicate=True),
                   Output("adding", "data", allow_duplicate=True),
                   Input("delete-confirm-go", "n_clicks"), State("pick-profile", "data"), State("tick", "data"),
-                  prevent_initial_call=True)
-    def do_delete(n, pid, tick):
-        out = delete_confirmed(n, pid, tick)
+                  State("delete-confirm-phrase", "value"), prevent_initial_call=True)
+    def do_delete(n, pid, tick, typed):
+        out = delete_confirmed(n, pid, tick, typed)
         return *out, (False if out[3] is None else no_update)  # closed: not adding either
 
     @app.callback(Output("plan-result", "children", allow_duplicate=True),

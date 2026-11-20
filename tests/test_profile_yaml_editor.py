@@ -61,10 +61,10 @@ def test_check_view_flags_unsaved_edits():
     assert "Unsaved changes" not in text(_check_view(BASE, ""))  # a new profile's draft has nothing saved to compare
 
 
-def test_summaries_are_marked_by_outcome(isolated):
+def test_summaries_are_marked_by_outcome_and_failed_runs_are_not_summaries(isolated):
     from datetime import datetime, timedelta
 
-    from horizonscan.schemas import Digest
+    from horizonscan.schemas import Digest, Run
     from horizonscan.storage import get_storage
     from horizonscan.web.pages.profiles import digest_view
 
@@ -74,13 +74,18 @@ def test_summaries_are_marked_by_outcome(isolated):
     t = datetime(2026, 11, 19, 9)
     st.put(Digest(digest_id="d-ok", run_id="r1", profile_id=p.id, status="delivered", summary="Two new agents.",
                   created_at=t))
-    st.put(Digest(digest_id="d-bad", run_id="r2", profile_id=p.id, status="failed", summary="Harvest failed.",
+    st.put(Digest(digest_id="d-rej", run_id="r2", profile_id=p.id, status="rejected", summary="Off topic.",
                   created_at=t + timedelta(hours=1)))
-    rows = digest_view(p).children
-    assert [r.className for r in rows] == ["digest-row bad", "digest-row ok"]  # newest first
+    # A failed run writes a record for its failure notice, but it made no summary.
+    st.put(Run(run_id="r3", profile_id=p.id, status="failed"))
+    st.put(Digest(digest_id="d-fail", run_id="r3", profile_id=p.id, status="failed", summary="Harvest failed.",
+                  created_at=t + timedelta(hours=2)))
+    view = digest_view(p)
+    rows = view.children[0].children
+    assert [r.className for r in rows] == ["digest-row bad", "digest-row ok"]  # newest first; no failed run
     badges = [r.children[0] for r in rows]
-    assert [b.className for b in badges] == ["digest-badge bad", "digest-badge ok"]
-    assert [b.children[1] for b in badges] == ["Failed", "Delivered"]
+    assert [b.children[1] for b in badges] == ["Rejected", "Delivered"]
+    assert "1 run failed and made no summary" in str(view.children[1])
 
 
 def test_clone_copies_the_profile_and_its_plan_but_not_runs(isolated):
