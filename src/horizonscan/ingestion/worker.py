@@ -112,21 +112,26 @@ class Worker:
                 if outer is not None:
                     outer(note)
             token = http.PROGRESS.set(show)
-            with timed(run.run_id, "harvest", "worker", storage=self.storage) as tr:
-                try:
-                    got, expanded = harvest_with_expansion(self.clients[source], own)
-                except (SourceError, Exception) as exc:  # noqa: BLE001 - one source never stops the run
-                    msg = str(exc)[:300]
-                    tr["error"], tr["detail"] = msg, f"{source}: failed"
-                    # Marked here, before this thread takes the next source, so the live list never shows
-                    # more sources running than there are threads.
-                    http.PROGRESS.reset(token)
-                    act.item(source, activity.FAILED, msg[:120])
-                    act.progress(len(names))
-                    return source, None, False, msg
-                tr["detail"] = f"{source}: {len(got)} items{' (expanded)' if expanded else ''}"
-                tr["output_ids"] = [i.item_id for i in got][:200]
-            http.PROGRESS.reset(token)
+            try:
+                with timed(run.run_id, "harvest", "worker", storage=self.storage) as tr:
+                    try:
+                        got, expanded = harvest_with_expansion(self.clients[source], own)
+                    except (SourceError, Exception) as exc:  # noqa: BLE001 - one source never stops the run
+                        msg = str(exc)[:300]
+                        tr["error"], tr["detail"] = msg, f"{source}: failed"
+                        failed = msg
+                    else:
+                        failed = None
+                        tr["detail"] = f"{source}: {len(got)} items{' (expanded)' if expanded else ''}"
+                        tr["output_ids"] = [i.item_id for i in got][:200]
+            finally:
+                http.PROGRESS.reset(token)  # a reused thread never carries this source's notes to the next one
+            if failed is not None:
+                # Marked here, before this thread takes the next source, so the live list never shows
+                # more sources running than there are threads.
+                act.item(source, activity.FAILED, failed[:120])
+                act.progress(len(names))
+                return source, None, False, failed
             act.item(source, activity.DONE, f"{len(got)} items{', terms widened' if expanded else ''}")
             act.progress(len(names))
             return source, got, expanded, None

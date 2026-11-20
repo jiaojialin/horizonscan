@@ -143,3 +143,57 @@ def test_run_activity_shows_the_source_note(isolated, monkeypatch):
     w.harvest(p, approve(p), run, s, e, IngestResult())
     assert ("arxiv", activity.RUNNING, "waiting its turn at export.arxiv.org: one request every 3 s") in notes
     assert http.PROGRESS.get() is None  # reset after the source
+
+
+def test_window_end_rounds_up_to_the_minute():
+    from horizonscan.ingestion.sources import _arxiv_stamp
+
+    end = datetime(2026, 11, 19, 16, 30, 42, tzinfo=timezone.utc)
+    assert _arxiv_stamp(end, round_up=True) == "202611191631"
+    assert _arxiv_stamp(end) == "202611191630"  # the start truncates
+    assert _arxiv_stamp(end.replace(second=0), round_up=True) == "202611191630"
+
+
+def test_timeout_note_names_only_the_error_type(isolated, monkeypatch):
+    import httpx
+
+    calls = {"n": 0}
+
+    class C:
+        def get(self, url, params=None, headers=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise httpx.ReadTimeout("timed out reading https://proxy.example/?token=SECRETVALUE")
+            return Resp(200)
+    monkeypatch.setattr(http, "client", lambda: C())
+    monkeypatch.setattr(http.time, "sleep", lambda s: None)
+    notes: list[str] = []
+    token = http.PROGRESS.set(notes.append)
+    try:
+        http.get("https://export.arxiv.org/api/query", params={"search_query": "x"})
+    finally:
+        http.PROGRESS.reset(token)
+    retry = [n for n in notes if "trying again" in n]
+    assert retry and retry[0].startswith("no answer from export.arxiv.org (ReadTimeout); trying again in ")
+    assert not any("SECRETVALUE" in n or "proxy" in n for n in notes)
+
+
+def test_a_failing_source_does_not_leave_its_watcher_on_the_thread(isolated):
+    from helpers import window
+    from horizonscan.ingestion.worker import IngestResult, Worker
+    from horizonscan.schemas import Run
+
+    class Bad:
+        name = "arxiv"
+
+        def harvest(self, ctx):
+            http.report("about to fail")
+            raise RuntimeError("boom")
+
+    p = make_profile(sources=["arxiv"])
+    s, e = window()
+    run = Run(profile_id=p.id, window_start=s, window_end=e, status="running")
+    res = IngestResult()
+    Worker(clients={"arxiv": Bad()}, embedder=Embedder(mode="fake", backend=hashing_embed),
+           check_source_keys=False).harvest(p, approve(p), run, s, e, res)
+    assert "arxiv" in res.failed_sources and http.PROGRESS.get() is None

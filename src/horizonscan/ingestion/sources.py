@@ -211,7 +211,7 @@ class ArxivClient(SourceClient):
         if cats:
             query += " AND (" + " OR ".join(f"cat:{c}" for c in cats) + ")"
         if start is not None and end is not None:
-            query += f" AND submittedDate:[{_arxiv_stamp(start)} TO {_arxiv_stamp(end)}]"
+            query += f" AND submittedDate:[{_arxiv_stamp(start)} TO {_arxiv_stamp(end, round_up=True)}]"
         for x in profile.exclude[:5]:
             query += f' ANDNOT all:"{x}"'
         return query
@@ -255,10 +255,13 @@ class ArxivClient(SourceClient):
         return None
 
 
-def _arxiv_stamp(dt: datetime) -> str:
-    """arXiv's date form, YYYYMMDDHHMM in GMT."""
+def _arxiv_stamp(dt: datetime, round_up: bool = False) -> str:
+    """arXiv's date form, YYYYMMDDHHMM in GMT. The window's end rounds up to the next minute, so papers submitted
+    in its last seconds are not left out (harvest still keeps only those inside the window)."""
     if dt.tzinfo is not None:
         dt = dt.astimezone(timezone.utc)
+    if round_up and (dt.second or dt.microsecond):
+        dt = dt.replace(second=0, microsecond=0) + timedelta(minutes=1)
     return dt.strftime("%Y%m%d%H%M")
 
 

@@ -154,6 +154,7 @@ def get(url: str, *, params: dict | None = None, headers: dict | None = None, re
             resp = client().get(url, params=params, headers=headers)
         except httpx.HTTPError as exc:
             last, status, overload = f"{type(exc).__name__}: {exc}", None, True
+            kind = type(exc).__name__  # the note names only the error type, never its text
         else:
             if resp.status_code < 400:
                 return resp
@@ -169,8 +170,8 @@ def get(url: str, *, params: dict | None = None, headers: dict | None = None, re
         if attempt < retries:
             delay = wait if wait is not None else backoff_delay(attempt, base=backoff)
             log.info("retry %s in %.1fs after %s", url.split("?")[0], delay, last)
-            report(f"{host} answered {last.split(':')[0]}; trying again in {delay:.0f} s "
-                   f"(attempt {attempt + 2} of {retries + 1})")
+            what = f"{host} answered HTTP {status}" if status is not None else f"no answer from {host} ({kind})"
+            report(f"{what}; trying again in {delay:.0f} s (attempt {attempt + 2} of {retries + 1})")
             time.sleep(delay)
     raise SourceError(redact(f"{url.split('?')[0]}: {last}"), status=status, overload=overload)
 
