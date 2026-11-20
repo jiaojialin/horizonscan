@@ -43,7 +43,8 @@ Profile fields:
 - exclude: list of terms to leave out
 - sources: a subset of {ALL_SOURCES}
 - feeds: extra RSS feed URLs (only URLs the user gave, or default feeds)
-- window_days: how far the first run looks back (default 30)
+- first_run_window_days: how many days back a first run looks (default 30); later runs pick up where the
+  previous one ended
 - cadence: daily, weekly or custom. For any other interval ("every 3 days", "twice a week" -> every 3 or 4
   days), use cadence: custom plus cadence_days: the number of days between runs (1 to 365)
 - notify: the email address for run notices

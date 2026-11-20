@@ -85,7 +85,7 @@ def test_env_example_lists_every_key_empty():
 
 def test_storage_roundtrip_and_wal(isolated):
     s = get_storage()
-    p = Profile(id="abc", name="A", scope="something", window_days=7)
+    p = Profile(id="abc", name="A", scope="something", first_run_window_days=7)
     s.put(p)
     assert s.get(Profile, "abc").scope == "something"
     assert s.conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"

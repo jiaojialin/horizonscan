@@ -109,7 +109,7 @@ def form_fields():
                       inline=True, inputStyle={"marginLeft": "10px"}),
         html.Label("extra feed URLs (one per line)"), dcc.Textarea(id="f-feeds", style={"height": "50px"}),
         html.Div(className="row", children=[
-            html.Div(className="grow", children=[html.Label("first-run window (days)"), dcc.Input(id="f-window", type="number", value=30)]),
+            html.Div(className="grow", children=[html.Label("first run looks back (days)"), dcc.Input(id="f-window", type="number", value=30)]),
             html.Div(className="grow", children=[html.Label("cadence"), dcc.Dropdown(
                 id="f-cadence", options=CADENCE_OPTIONS, value="weekly", clearable=False)]),
             html.Div(className="grow", children=[html.Label("custom: every N days"), dcc.Input(
@@ -162,13 +162,15 @@ def plan_editor(p, plan, ps: str):
     return html.Div([
         html.P(["Plan status: ", html.B(status), " · made ", _fmt(plan.created_at),
                 f" · edited {_fmt(plan.edited_at)}" if plan.edited_at else "",
-                f" · approved {_fmt(plan.approved_at)}" if plan.approved_at else ""]),
+                f" · approved {_fmt(plan.approved_at)}" if plan.approved_at else "",
+                f" · version {plan.version}" if plan.version and plan.status == "approved" else ""]),
         html.P(origin, className=cls),
         html.P(["Planner's note: ", note], className="muted") if note and plan.origin != "edited" else None,
         html.P("To change this plan, edit it here: any search terms (comma-separated) or qualifiers, then click "
                "Approve plan. Replace with a new AI plan starts over instead. Your edits are "
                "checked with the same rules as the AI's plan. The time window and exclude terms come from the "
-               f"profile ({p.window_days} days; exclude: {', '.join(p.exclude) or 'none'}).", className="muted"),
+               f"topic profile ({p.first_run_window_days} days back on a first run; exclude: "
+               f"{', '.join(p.exclude) or 'none'}).", className="muted"),
         html.Table(className="t plan-table", children=[
             html.Thead(html.Tr([html.Th("Source"), html.Th("Search terms"), html.Th("Qualifiers")])),
             html.Tbody(rows)]),
@@ -444,6 +446,7 @@ def schedule_view(p, ps: str):
                 if p.schedule_on and runs and runs[-1].status == "failed" else None]),
         html.P(["Last run: ", _fmt(runs[-1].started_at) + f" ({runs[-1].status})" if runs else "never",
                 " · ", dcc.Link("all runs", href="/runs")]),
+        window_note(p, st),
         html.P(f"A run is {busy.status} now." if busy else "", className="warn") if busy else None,
         resume_offer(runs[-1] if runs else None, busy, st),
         html.P("With the schedule on, HorizonScan runs this topic profile daily, weekly or every N days (Custom), as "
@@ -459,6 +462,24 @@ def _days(value) -> int | None:
     except (TypeError, ValueError):
         return None
     return int(n) if n == int(n) else None
+
+
+def window_note(p, st=None):
+    """Which days the next run searches, and why: the first run of a plan version looks back, later ones continue."""
+    from ... import versions
+    from ...retrieval.search_plan import approved_plan
+
+    st = st or get_storage()
+    start, _, first, version = versions.window(p, approved_plan(p, st), st)
+    name = f"plan version {version}" if version else "this plan version"
+    if first:
+        text = (f"Next run searches the last {p.first_run_window_days} days (from {_fmt(start)}): it is the first run "
+                f"of {name}.")
+    else:
+        text = f"Next run searches from {_fmt(start)}, where the last run of {name} ended, to the time it starts."
+    return html.P([text, html.Span(" Changing the topic profile or its plan makes a new version, whose first run "
+                                   f"looks back {p.first_run_window_days} days again; items earlier runs already "
+                                   "used are skipped.", className="muted")])
 
 
 def cadence_picked(pid, cadence, days, tick):
@@ -1258,7 +1279,7 @@ def register(app):
         data = {"id": (pid or "").strip(), "name": (name or "").strip(), "scope": (scope or "").strip(),
                 "include": split(inc), "exclude": split(exc), "sources": sources or [],
                 "feeds": [f.strip() for f in (feeds or "").splitlines() if f.strip()],
-                "window_days": window, "cadence": cadence,
+                "first_run_window_days": window, "cadence": cadence,
                 **({"cadence_days": _days(days)} if cadence == "custom" else {}),
                 "notify": (notify or "").strip() or None, "schedule_on": True}
         return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)

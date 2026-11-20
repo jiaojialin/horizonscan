@@ -21,6 +21,9 @@ class CheckResult:
     errors: list[str]
 
 
+LEGACY_KEYS = ("window_days",)  # the old name of first_run_window_days; still read, written under the new name
+
+
 def profile_check(text_or_data: str | dict) -> CheckResult:
     """Parse YAML and validate it against the Profile schema. Rejects no scope / no window."""
     try:
@@ -33,14 +36,14 @@ def profile_check(text_or_data: str | dict) -> CheckResult:
     errors = []
     allowed = [k for k in Profile.model_fields if k != "fingerprint"]
     for key in data:
-        if key != "fingerprint" and key not in allowed:
+        if key not in ("fingerprint", *LEGACY_KEYS) and key not in allowed:
             close = difflib.get_close_matches(str(key), allowed, n=1)
             errors.append(f"{key}: unknown key" + (f" (did you mean '{close[0]}'?)" if close else "")
                           + f". Allowed keys: {', '.join(allowed)}")
     if not data.get("scope"):
         errors.append("scope: a topic profile must name a scope")
-    if data.get("window_days") in (None, ""):
-        errors.append("window_days: a topic profile must set a time window")
+    if data.get("first_run_window_days", data.get("window_days")) in (None, ""):
+        errors.append("first_run_window_days: a topic profile must set how far back a first run looks")
     data.pop("fingerprint", None)
     try:
         profile = Profile.model_validate(data)
@@ -78,7 +81,7 @@ def to_yaml(profile: Profile) -> str:
     data = profile.model_dump(mode="json", exclude={"fingerprint"})
     if data.get("cadence_days") is None:
         data.pop("cadence_days", None)  # only custom cadences have it
-    order = ["id", "name", "scope", "include", "exclude", "sources", "feeds", "window_days",
+    order = ["id", "name", "scope", "include", "exclude", "sources", "feeds", "first_run_window_days",
              "cadence", "cadence_days", "notify", "schedule_on"]
     ordered = {k: data[k] for k in order if k in data}
     return yaml.safe_dump(ordered, sort_keys=False, allow_unicode=True, width=88)
@@ -187,7 +190,7 @@ def delete_profile(profile_id: str, storage=None, directory: Path | None = None)
     Fetched items and chunks stay: they are a cache shared by every topic profile. Refuses (ValueError) while a run
     or a dry run of the profile is going. Returns how many runs and summaries were removed.
     """
-    from . import checkpoint, dry_run
+    from . import checkpoint, dry_run, versions
     from .runner import active_run
     from .schemas import (KV, Alert, Branch, Claim, Digest, Feedback, PreferenceWeight, ReviewCase, Run,
                           SearchPlan, Theme, TraceRecord)
@@ -210,7 +213,7 @@ def delete_profile(profile_id: str, storage=None, directory: Path | None = None)
             st.delete_where(cls, run_id=run_ids)
         for cls in (Digest, Theme, ReviewCase, Feedback, PreferenceWeight, SearchPlan, Run):
             st.delete_where(cls, profile_id=profile_id)
-        for key in [dry_run._key(profile_id), *(checkpoint._key(r) for r in run_ids),
+        for key in [dry_run._key(profile_id), versions.kv_key(profile_id), *(checkpoint._key(r) for r in run_ids),
                     *(f"rss_failures:{r}" for r in run_ids)]:
             st.delete(KV, key)
     dry_run._runs.pop(profile_id, None)

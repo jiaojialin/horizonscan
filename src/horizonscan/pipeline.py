@@ -19,14 +19,15 @@ from __future__ import annotations
 import logging
 import traceback
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any
 
 from langchain_core.runnables import RunnableLambda
 
 from . import checkpoint as checkpoints
+from . import versions
 from .analysis.clustering import cluster
-from .config import get_config, redact
+from .config import redact
 from .embeddings import Embedder, EmbeddingQuotaError, get_embedder
 from .feedback.preferences import apply_pending
 from .guardrails import fallback as fallback_mod
@@ -39,6 +40,7 @@ from .observability.report import write_report
 from .observability.trace import trace
 from .profiles import load_profile
 from .retrieval.planner import RetrievalPlanner, RetrievalResult
+from .retrieval.search_plan import approved_plan
 from .retrieval.store import VectorStore, get_store
 from .review import triggers
 from .schemas import Item, Profile, ReviewCase, Run, SearchPlan, Theme
@@ -107,17 +109,15 @@ class Pipeline:
         self.storage.put(st.run)
         trace(st.run.run_id, "stage", "orchestrator", detail=name, storage=self.storage)
 
-    def window_for(self, profile: Profile, now: datetime) -> tuple[datetime, datetime]:
-        """First run: window_days back. Later runs: back to the start of the previous successful run."""
+    def window_for(self, profile: Profile, now: datetime,
+                   plan: SearchPlan | None = None) -> tuple[datetime, datetime]:
+        """The first run of a plan version looks back first_run_window_days; later runs of that version start where
+        the previous successful one ended (versions.window). `plan` defaults to the approved plan."""
         if self.window:
             return self.window
-        done = [r for r in self.storage.find(Run, profile_id=profile.id)
-                if r.status in ("delivered", "held_for_review", "fallback", "no_new_findings") and r.mode == "full"]
-        if done:
-            # A resumed run keeps the failed run's window, so the next window starts where the latest window ended.
-            return max(r.window_end or r.started_at for r in done), now
-        days = profile.window_days or int(get_config().run["first_run_window_days"])
-        return now - timedelta(days=days), now
+        plan = plan if plan is not None else approved_plan(profile, self.storage)
+        start, end, _, _ = versions.window(profile, plan, self.storage, now)
+        return start, end
 
     # ------------------------------------------------------------ stages
 
@@ -293,8 +293,12 @@ class Pipeline:
         if old:
             run.resumed_from = old.run_id
             run.window_start, run.window_end = old.window_start, old.window_end
+            run.plan_id, run.profile_version = old.plan_id, old.profile_version
         else:
-            run.window_start, run.window_end = self.window_for(profile, now)
+            plan = approved_plan(profile, self.storage)  # None: the check stage stops the run
+            if plan is not None:
+                run.plan_id, run.profile_version = plan.plan_id, versions.register(plan, self.storage)
+            run.window_start, run.window_end = self.window_for(profile, now, plan)
         self.storage.put(run)
         st = RunState(profile=profile, run=run)
         st.checkpoint = (checkpoints.start_from(old.run_id, run.run_id, self.storage) if old

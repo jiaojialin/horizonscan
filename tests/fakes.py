@@ -126,7 +126,7 @@ class FakeLLM:
                  "scope": "Products that run tasks for the user on their own cloud computer.",
                  "include": ["cloud agent", "computer use agent"], "exclude": [],
                  "sources": ["arxiv", "hackernews", "youtube", "rss", "anthropic"], "feeds": feeds,
-                 "window_days": 30, "cadence": "weekly", "notify": "me@example.com"}
+                 "first_run_window_days": 30, "cadence": "weekly", "notify": "me@example.com"}
         import yaml
 
         return _resp(json.dumps({"kind": "draft", "message": "Here is a draft.", "yaml": yaml.safe_dump(draft)}))

@@ -9,7 +9,7 @@ topics:
     exclude: [medical imaging]
     sources: [arxiv, semantic_scholar, github, openreview, huggingface, hackernews, youtube, rss, arena,
               artificial_analysis, anthropic]
-    window_days: 30
+    first_run_window_days: 30
     cadence: weekly
 
   - id: benchmarks-leaderboards
@@ -21,7 +21,7 @@ topics:
     exclude: [medical imaging]
     sources: [arxiv, semantic_scholar, github, openreview, huggingface, hackernews, rss, arena,
               artificial_analysis]
-    window_days: 30
+    first_run_window_days: 30
     cadence: weekly
 
   - id: multi-agent-memory
@@ -32,7 +32,7 @@ topics:
     include: [multi-agent, shared memory, memory consistency, shared context, KV cache sharing, agent coordination]
     exclude: [medical imaging, robot swarm]
     sources: [arxiv, semantic_scholar, github, openreview, huggingface, hackernews, youtube, rss]
-    window_days: 30
+    first_run_window_days: 30
     cadence: weekly
 
   - id: cloud-personal-agents
@@ -43,7 +43,7 @@ topics:
     include: [Perplexity Computer, Gemini Spark, Grok Bot, Meta Muse, cloud agent, computer use agent, personal agent]
     exclude: []
     sources: [arxiv, github, hackernews, youtube, rss, anthropic]
-    window_days: 30
+    first_run_window_days: 30
     cadence: weekly
 
 # The off-topic profile for the fault test: no harvested chunk matches it.
@@ -54,5 +54,5 @@ off_topic:
   include: [medieval pottery, tin glaze, maiolica]
   exclude: []
   sources: [arxiv]
-  window_days: 30
+  first_run_window_days: 30
   cadence: weekly
