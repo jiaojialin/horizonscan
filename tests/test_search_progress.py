@@ -20,7 +20,7 @@ class Resp:
 
 def scripted(monkeypatch, responses, sent=None):
     class C:
-        def get(self, url, params=None, headers=None):
+        def get(self, url, params=None, headers=None, **kw):
             if sent is not None:
                 sent.append(params)
             return responses.pop(0)
@@ -160,7 +160,7 @@ def test_timeout_note_names_only_the_error_type(isolated, monkeypatch):
     calls = {"n": 0}
 
     class C:
-        def get(self, url, params=None, headers=None):
+        def get(self, url, params=None, headers=None, **kw):
             calls["n"] += 1
             if calls["n"] == 1:
                 raise httpx.ReadTimeout("timed out reading https://proxy.example/?token=SECRETVALUE")

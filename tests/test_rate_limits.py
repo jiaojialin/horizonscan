@@ -25,7 +25,7 @@ def fake_net(monkeypatch):
     state = {"responses": [], "calls": 0, "sleeps": []}
 
     class C:
-        def get(self, url, params=None, headers=None):
+        def get(self, url, params=None, headers=None, **kw):
             state["calls"] += 1
             return state["responses"].pop(0)
     monkeypatch.setattr(http, "client", lambda: C())
@@ -92,7 +92,7 @@ def test_circuit_breaker_opens_blocks_and_recovers(isolated, monkeypatch):
     monkeypatch.setattr(http.time, "time", lambda: later)
     br.check()  # cooldown over
     br.success()
-    assert CircuitBreaker("svc", 3, 60).storage.kv_get("breaker:svc") == {}
+    assert CircuitBreaker("svc", 3, 60)._state() == {} and not br.path.exists()
 
 
 def test_semantic_scholar_breaker_persists_across_runs(fake_net, cfg, monkeypatch):

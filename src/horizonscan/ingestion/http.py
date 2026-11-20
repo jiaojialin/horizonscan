@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import contextvars
 import hashlib
+import json
 import logging
 import random
 import threading
@@ -130,11 +131,15 @@ def log_request(url: str, params: dict | None = None, kind: str = "api") -> None
 
 
 def get(url: str, *, params: dict | None = None, headers: dict | None = None, retries: int | None = None,
-        backoff: float | None = None, limiter: "RateLimiter | None" = None) -> httpx.Response:
+        backoff: float | None = None, limiter: "RateLimiter | None" = None, timeout: float | None = None,
+        wait_after_timeout: float = 0.0) -> httpx.Response:
     """GET an API endpoint, retrying 429, 5xx, timeouts and connection errors.
 
     Waits follow the server's Retry-After when it sends one (capped), else exponential backoff with
     full jitter. With a limiter, every attempt (retries too) first waits for the service's spacing.
+    `timeout` replaces the shared client's read timeout for this request. After a timeout the server may still
+    be working on the abandoned request, so the retry waits at least `wait_after_timeout` seconds: sent sooner, it
+    would overlap that request, and services that allow one request at a time answer it with 429.
     Raises SourceError on failure.
     """
     cfg = get_config().http
@@ -151,10 +156,13 @@ def get(url: str, *, params: dict | None = None, headers: dict | None = None, re
             limiter.acquire()
         report(f"request sent to {host}, waiting for the reply{tries}")
         try:
-            resp = client().get(url, params=params, headers=headers)
+            extra = {"timeout": timeout} if timeout is not None else {}
+            resp = client().get(url, params=params, headers=headers, **extra)
         except httpx.HTTPError as exc:
             last, status, overload = f"{type(exc).__name__}: {exc}", None, True
             kind = type(exc).__name__  # the note names only the error type, never its text
+            if isinstance(exc, httpx.TimeoutException) and wait_after_timeout:
+                wait = float(wait_after_timeout)
         else:
             if resp.status_code < 400:
                 return resp
@@ -168,7 +176,9 @@ def get(url: str, *, params: dict | None = None, headers: dict | None = None, re
             if after is not None:
                 wait = min(after, max_after)
         if attempt < retries:
-            delay = wait if wait is not None else backoff_delay(attempt, base=backoff)
+            delay = backoff_delay(attempt, base=backoff)
+            if wait is not None:  # Retry-After, or the minimum wait after a timeout (whichever applies)
+                delay = wait if status is not None else max(wait, delay)
             log.info("retry %s in %.1fs after %s", url.split("?")[0], delay, last)
             what = f"{host} answered HTTP {status}" if status is not None else f"no answer from {host} ({kind})"
             report(f"{what}; trying again in {delay:.0f} s (attempt {attempt + 2} of {retries + 1})")
@@ -209,40 +219,59 @@ class RateLimiter:
 class CircuitBreaker:
     """Stops calling a service after repeated overload failures, for a cooldown, across runs.
 
-    State lives in SQLite, so a run that starts during the cooldown skips the service at once and
-    names it as a failed source instead of adding load.
+    The state is a small file in the data folder (beside the rate-limit stamps), guarded by a file lock, so every
+    run, dry run and app process sees it. Dry runs work in a throwaway database, and their failures must count too.
+    A run or dry run that starts during the cooldown skips the service at once and names it as a failed source
+    instead of adding load.
     """
 
-    def __init__(self, name: str, threshold: int, cooldown_seconds: float, storage: Storage | None = None):
-        self.key = f"breaker:{name}"
+    def __init__(self, name: str, threshold: int, cooldown_seconds: float):
+        from ..config import data_dir
+
+        d = data_dir() / "ratelimit"
+        d.mkdir(parents=True, exist_ok=True)
         self.name = name
         self.threshold = int(threshold)
         self.cooldown = float(cooldown_seconds)
-        self.storage = storage or get_storage()
+        self.path = d / f"{name}.breaker.json"
+        self.lock = FileLock(str(d / f"{name}.breaker.lock"))
 
     def _state(self) -> dict:
-        return self.storage.kv_get(self.key, {}) or {}
+        try:
+            data = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _save(self, state: dict) -> None:
+        if state:
+            self.path.write_text(json.dumps(state))
+        else:
+            self.path.unlink(missing_ok=True)
 
     def check(self) -> None:
         open_until = float(self._state().get("open_until") or 0)
         if open_until > time.time():
-            until = datetime.fromtimestamp(open_until, tz=timezone.utc).strftime("%H:%M UTC")
-            raise SourceError(f"{self.name}: paused after repeated overload errors, until {until}", overload=False)
+            until = datetime.fromtimestamp(open_until, tz=timezone.utc).astimezone().strftime("%H:%M")
+            raise SourceError(f"{self.name}: paused after repeated overload errors (429, 5xx or no answer), "
+                              f"until {until}, to let it recover", overload=False)
 
     def success(self) -> None:
-        if self._state():
-            self.storage.kv_set(self.key, {})
+        with self.lock:
+            if self._state():
+                self._save({})
 
     def failure(self, exc: SourceError) -> None:
         if not exc.overload:
             return
-        st = self._state()
-        failures = int(st.get("failures") or 0) + 1
-        st = {"failures": failures}
-        if failures >= self.threshold:
-            st["open_until"] = time.time() + self.cooldown
-            log.warning("%s: circuit open for %.0f s after %d overload failures", self.name, self.cooldown, failures)
-        self.storage.kv_set(self.key, st)
+        with self.lock:
+            failures = int(self._state().get("failures") or 0) + 1
+            st: dict = {"failures": failures}
+            if failures >= self.threshold:
+                st["open_until"] = time.time() + self.cooldown
+                log.warning("%s: circuit open for %.0f s after %d overload failures", self.name, self.cooldown,
+                            failures)
+            self._save(st)
 
 
 def get_json(url: str, **kw: Any) -> Any:

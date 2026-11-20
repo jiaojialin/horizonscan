@@ -115,7 +115,12 @@ http:
 
 arxiv:
   interval_seconds: 3.0            # arXiv's API terms: at most one request every 3 seconds, across all runs
-  backoff_base_seconds: 5.0        # its 429s last longer than most: retries wait about 5, 10, 20, 40 s
+  backoff_base_seconds: 5.0        # its 429s last longer than most: retries wait about 5, then 10 s
+  max_retries: 2                   # per search; a slow arXiv makes each attempt long, so fewer than other APIs
+  timeout_seconds: 90              # its API often takes over 30 s (the shared timeout) on a big search
+  wait_after_timeout_seconds: 60   # arXiv keeps working on a request we gave up on; a sooner retry overlaps it (429)
+  breaker_failures: 2              # failed searches in a row (after retries) that pause arXiv for every run
+  breaker_cooldown_minutes: 30
 
 semantic_scholar:
   interval_with_key_seconds: 1.1   # the key's dedicated limit is 1 request per second

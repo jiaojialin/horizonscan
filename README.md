@@ -205,6 +205,12 @@ are often missed. Preference weights are simple per-feed and per-theme weights, 
   1 every 3 seconds without), a per-run request cap (60), and a circuit breaker: after 5 consecutive overload
   failures it is skipped for 30 minutes, across runs, and named as a failed source. A live check without a
   key found the shared pool answering 429 to every request, so the free key is effectively required.
+  arXiv gets the same kind of protection, tuned to how it fails: one request every 3 seconds across processes,
+  a 90 s timeout (its API often takes longer than 30 s on a big search), at least 60 s before retrying after a
+  timeout (arXiv is still working on the abandoned request, and an overlapping one gets 429), 2 retries, and a
+  circuit breaker that pauses it for 30 minutes after 2 failed searches in a row. Breaker state is a file in the
+  data folder, so dry runs (which use a throwaway database) count too. The search asks only for papers submitted
+  in the run's window (`submittedDate`).
 - **Anthropic posts.** The sitemap's `lastmod` is an edit date, so a first run starts from the newest posts on
   the news, research and engineering index pages; later runs diff the sitemap as planned.
 
