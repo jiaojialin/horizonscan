@@ -277,7 +277,7 @@ def fault_tests(topics: list[Profile], off_topic: Profile, manifest: dict[str, A
                     "observed": f"status={run.status}; failed sources in digest={digest.failed_sources if digest else None}; "
                                 f"alerts={sorted(set(alerts))}", "passed": ok})
 
-    # 2. Off-topic profile: no chunk matches; the gate fails after 3 rephrases and the run is flagged.
+    # 2. Off-topic: no chunk matches; the gate fails after 3 rephrases and the run is flagged.
     storage, store, _ = workspace("fault-off_topic")
     decide(make_plan(off_topic, storage=storage, use_llm=False).plan_id, True, storage)
     run0 = Run(profile_id=off_topic.id, window_start=window[0], window_end=window[1])

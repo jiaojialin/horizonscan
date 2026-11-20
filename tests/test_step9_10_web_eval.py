@@ -281,7 +281,7 @@ def test_profile_workflow_follows_the_profile(fake_llm, no_parse, cfg, keys):
     assert workflow_state(None)[0] == ["current", "todo", "todo", "todo"]
     p = make_profile(schedule_on=False)
     states, notes = workflow_state(None)
-    assert states[0] == "current" and "Pick one" in notes[0]
+    assert states[0] == "current" and "Describe it" in notes[0]
     states, notes = workflow_state(p.id)
     assert states == ["done", "current", "todo", "todo"] and notes[1] == "No plan yet" and current_step(states) == 1
 
@@ -376,7 +376,8 @@ def test_plan_messages_sit_outside_the_step_panels():
     from horizonscan.web.pages.profiles import layout
 
     page = layout("")
-    panels = [c for c in page.children[-1].children if getattr(c, "id", "").startswith("panel-")]
+    workspace = next(c for c in page.children if getattr(c, "id", None) == "topic-workspace")
+    panels = [c for c in workspace.children if getattr(c, "id", "").startswith("panel-")]
     assert panels and all("plan-result" not in str(panel) for panel in panels)
     assert "plan-result" in str(page)
 
@@ -385,7 +386,7 @@ def test_sidebar_order_names_and_old_links():
     """Summary first, Settings last (at the bottom); older /digests and /setup links still open the right page."""
     from horizonscan.web.app import ALIASES, PAGES
 
-    assert [name for _, name, _ in PAGES] == ["Summary", "Topic Profiles", "Review", "Runs", "Evaluation", "Settings"]
+    assert [name for _, name, _ in PAGES] == ["Summary", "Topics", "Review", "Runs", "Evaluation", "Settings"]
     assert PAGES[0][0] == "/" and PAGES[-1][0] == "/settings"
     assert ALIASES["/digests"] == "/" and ALIASES["/setup"] == "/settings"
 

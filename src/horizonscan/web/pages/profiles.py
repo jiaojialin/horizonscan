@@ -26,7 +26,7 @@ STATUS_CLASS = {"approved": "ok", "needs approval": "warn", "changed since appro
 ORIGIN = {
     "planner": ("Proposed by the Retrieval Planner (AI).", "muted"),
     "default": ("Rule-based default plan: the AI planner was not available (is ANTHROPIC_API_KEY set on the Settings "
-                "page?). It uses the topic profile's include terms everywhere; edit it, or click Replace with a new AI plan later.",
+                "page?). It uses the topic's include terms everywhere; edit it, or click Replace with a new AI plan later.",
                 "warn"),
     "edited": ("Edited by you.", "ok"),
 }
@@ -51,33 +51,65 @@ def profile_table():
         ps = plan_status(p, st)
         nxt = next_due(p, st) if p.schedule_on else None
         rows.append(html.Tr(id={"type": "profile-row", "id": p.id}, n_clicks=0, className="pick-row",
-                            title="Click to work on this topic profile below", children=[
+                            title=f"Open {p.name}: its plan, schedule, runs and summary", children=[
             html.Td([html.B(p.name), html.Div(p.id, className="muted")]),
             html.Td(p.cadence_label), html.Td("on" if p.schedule_on else "off"),
             html.Td(ps, className=STATUS_CLASS.get(ps, "")),
             html.Td([_fmt(last.started_at) if last else "never",
                      html.Span(f" · {last.status}", className=f"status-{last.status}") if last else None]),
             html.Td((_fmt(nxt) if nxt else "now") if p.schedule_on and ps == "approved" else "—"),
+            html.Td(html.Span("Open ›", className="row-open"), className="row-open-cell"),
         ]))
     table = html.Table(className="t", children=[
-        html.Thead(html.Tr([html.Th(x) for x in ["Topic profile", "Cadence", "Schedule", "Plan", "Last run", "Next run"]])),
-        html.Tbody(rows or [html.Tr(html.Td("No topic profiles yet. Make one below.", colSpan=6, className="muted"))])])
+        html.Thead(html.Tr([html.Th(x) for x in ["Topic", "Cadence", "Schedule", "Plan", "Last run", "Next run", ""]])),
+        html.Tbody(rows or [html.Tr(html.Td("No topics yet. Add one below.", colSpan=7, className="muted"))])])
     errors = [html.Div(className="notice", children=f"{name}: {'; '.join(errs)}") for name, errs in bad.items()]
     return html.Div([table, *errors])
 
 
-def _profile_options():
-    profiles, _ = list_profiles()
-    return [{"label": f"{p.name} ({p.id})", "value": p.id} for p in profiles]
+TOPIC_FLOW = [
+    ("Describe the topic", "Chat with the topic assistant, or fill in the form: what to watch, terms to include or "
+                           "leave out, which sources, how often. You check and save it."),
+    ("Make a plan", "The Retrieval Planner (AI) turns the topic into search terms and filters for each source."),
+    ("Review and approve", "Edit any term, try a dry run to see what each source would return, then approve the plan. "
+                           "Nothing runs without an approved plan."),
+    ("Schedule or run", "Daily, weekly or every N days, or Run now. The first run looks back 30 days; later runs pick "
+                        "up where the last one ended."),
+    ("Read the summary", "Each run groups what it found into themes and writes a summary that cites its sources. "
+                         "Rate items, and later runs rank them accordingly."),
+]
 
 
-WELCOME = ("Hi! Tell me in plain words what you want HorizonScan to watch, and I will draft a topic profile for you. "
+def add_topic_doc():
+    """What a topic is and how it works, with the button that starts the step-by-step flow."""
+    return [
+        html.Div(className="row", children=[
+            html.H2("Add a topic", className="grow", style={"margin": 0}),
+            html.Button("Add a topic", id="new-profile", className="btn primary")]),
+        html.Div(id="add-topic-doc", style={"marginTop": "10px"}, children=[
+        html.P("A topic tells HorizonScan what to watch for you, such as \"open-weight coding models\" or \"agent "
+               "memory research\". On a schedule, it searches papers, code, models, news and discussions for anything "
+               "new on that topic, groups what it finds into themes, and writes you a summary with citations.",
+               className="muted"),
+        html.Ol(className="topic-flow", children=[
+            html.Li(className="topic-flow-step", children=[html.Span(str(i), className="topic-flow-num"),
+                                                          html.Div(title, className="topic-flow-title"),
+                                                          html.Div(text, className="topic-flow-text")])
+            for i, (title, text) in enumerate(TOPIC_FLOW, 1)]),
+        html.P("Changing a topic or its plan later makes a new version of its search: you approve it again, and its "
+               "next run looks back the full 30 days once with the new search, skipping what earlier runs already "
+               "found.", className="muted", style={"marginBottom": 0}),
+        ]),
+    ]
+
+
+WELCOME = ("Hi! Tell me in plain words what you want HorizonScan to watch, and I will draft a topic for you. "
            "For example: \"Track cloud-hosted personal agents like Perplexity Computer and Gemini Spark. Compare "
            "tasks and prices. Weekly. Email me@example.com\". Nothing is saved until you click Save below the draft.")
 
 
 def _bubble(role: str, content):
-    who = "You" if role == "user" else "Topic profile assistant"
+    who = "You" if role == "user" else "Topic assistant"
     return html.Div(className=f"msg {role}", children=[html.Div(who, className="who"), html.Div(content)])
 
 
@@ -87,7 +119,7 @@ def _shown(m: dict) -> str:
     if m["role"] == "assistant" and "\n\nDraft:\n" in text:
         return text.split("\n\nDraft:\n", 1)[0] + "\n\n(Draft updated in the Draft (YAML) box below.)"
     if m["role"] == "assistant" and text.startswith("Current profile:\n"):
-        return "Here is the current topic profile, in the Draft (YAML) box below. What would you like to change?"
+        return "Here is the current topic, in the Draft (YAML) box below. What would you like to change?"
     return text
 
 
@@ -126,9 +158,9 @@ def form_fields():
 def plan_editor(p, plan, ps: str):
     """The plan as an editable table: terms and qualifiers per source, and the feed list."""
     if plan is None or ps in ("no plan", "changed since approval"):
-        why = ("The topic profile changed after its plan was made, so it needs a new plan."
-               if ps == "changed since approval" else "This topic profile has no plan yet.")
-        return html.Div([html.P(why), html.P("Click Make a plan: the Retrieval Planner (AI) turns the topic profile into "
+        why = ("The topic changed after its plan was made, so it needs a new plan."
+               if ps == "changed since approval" else "This topic has no plan yet.")
+        return html.Div([html.P(why), html.P("Click Make a plan: the Retrieval Planner (AI) turns the topic into "
                                              "search terms for each source. You can edit them before approving.",
                                              className="muted")])
     origin, cls = ORIGIN.get(plan.origin, ORIGIN["planner"])
@@ -169,7 +201,7 @@ def plan_editor(p, plan, ps: str):
         html.P("To change this plan, edit it here: any search terms (comma-separated) or qualifiers, then click "
                "Approve plan. Replace with a new AI plan starts over instead. Your edits are "
                "checked with the same rules as the AI's plan. The time window and exclude terms come from the "
-               f"topic profile ({p.first_run_window_days} days back on a first run; exclude: "
+               f"topic ({p.first_run_window_days} days back on a first run; exclude: "
                f"{', '.join(p.exclude) or 'none'}).", className="muted"),
         html.Table(className="t plan-table", children=[
             html.Thead(html.Tr([html.Th("Source"), html.Th("Search terms"), html.Th("Qualifiers")])),
@@ -180,7 +212,7 @@ def plan_editor(p, plan, ps: str):
 
 def plan_view(profile_id: str | None):
     if not profile_id:
-        return html.P("Pick a topic profile first.", className="muted")
+        return html.P("Pick a topic first.", className="muted")
     p = load_profile(profile_id)
     return plan_editor(p, latest_plan(p.id), plan_status(p))
 
@@ -209,7 +241,7 @@ def approve_with_edits(pid: str, queries, feeds):
     p = load_profile(pid)
     plan = latest_plan(pid)
     if plan is None or plan.fingerprint != p.fingerprint:
-        return False, html.Span("Make a plan for the current version of this topic profile first.", className="warn"), []
+        return False, html.Span("Make a plan for the current version of this topic first.", className="warn"), []
     notes = []
     edited = not _unchanged(plan, queries, feeds)
     if edited:
@@ -426,7 +458,7 @@ def dry_view(d):
 def schedule_view(p, ps: str):
     st = get_storage()
     if ps != "approved":
-        return html.P("Approve the plan first (step 2). Runs need an approved plan for the current topic profile.",
+        return html.P("Approve the plan first (step 2). Runs need an approved plan for the current topic.",
                       className="warn")
     runs = sorted([r for r in st.find(Run, profile_id=p.id) if r.mode == "full"], key=lambda r: r.started_at)
     nxt = next_due(p, st) if p.schedule_on else None
@@ -449,7 +481,7 @@ def schedule_view(p, ps: str):
         window_note(p, st),
         html.P(f"A run is {busy.status} now." if busy else "", className="warn") if busy else None,
         resume_offer(runs[-1] if runs else None, busy, st),
-        html.P("With the schedule on, HorizonScan runs this topic profile daily, weekly or every N days (Custom), as "
+        html.P("With the schedule on, HorizonScan runs this topic daily, weekly or every N days (Custom), as "
                "picked above, while the app is open; changing it keeps the approved plan. Run now starts one run straight away; it waits if a "
                "run is already going.", className="muted"),
     ])
@@ -477,7 +509,7 @@ def window_note(p, st=None):
                 f"of {name}.")
     else:
         text = f"Next run searches from {_fmt(start)}, where the last run of {name} ended, to the time it starts."
-    return html.P([text, html.Span(" Changing the topic profile or its plan makes a new version, whose first run "
+    return html.P([text, html.Span(" Changing the topic or its plan makes a new version, whose first run "
                                    f"looks back {p.first_run_window_days} days again; items earlier runs already "
                                    "used are skipped.", className="muted")])
 
@@ -513,51 +545,51 @@ def delete_question(p, st=None):
     runs, digests = st.count(Run, profile_id=p.id), st.count(Digest, profile_id=p.id)
     busy = active_run(p.id, st)
     return html.Div([
-        html.B(f"Delete the topic profile {p.name} ({p.id})?"),
+        html.B(f"Delete the topic {p.name} ({p.id})?"),
         html.P(f"A run is {busy.status} now: wait for it to finish before deleting.", className="warn",
                style={"margin": "6px 0 0"}) if busy else None,
         html.P(f"This removes its file, its plan, {_count(runs, 'run', 'runs')} with their history, "
-               f"{_count(digests, 'summary', 'summaries')} and your ratings for it. Items already fetched stay cached for other topic profiles. This cannot be "
+               f"{_count(digests, 'summary', 'summaries')} and your ratings for it. Items already fetched stay cached for other topics. This cannot be "
                "undone.", style={"margin": "6px 0 0"}),
         html.P("To only stop it running, turn its schedule off in step 3 instead.", className="muted",
                style={"margin": "6px 0 0"})])
 
 
 def clone_clicked(n, pid, tick):
-    """(message, table, picker options, picked, tick) after Clone: the copy is picked, ready to change."""
+    """(message, table, picked, tick) after Clone: the copy is opened, ready to change."""
     from ...profiles import clone_profile
 
     if not n or not pid:
-        return no_update, no_update, no_update, no_update, no_update
+        return no_update, no_update, no_update, no_update
     try:
         copy, plan = clone_profile(pid)
     except (FileNotFoundError, ValueError) as exc:
-        return html.Span(str(exc), className="bad"), no_update, no_update, no_update, no_update
+        return html.Span(str(exc), className="bad"), no_update, no_update, no_update
     plan_note = ("Its plan was copied and waits for your approval in step 2." if plan else
                  "The original has no current plan, so the copy needs one: step 2, Make a plan.")
     msg = html.Span([f"Cloned {pid} as ", html.B(copy.name), f" ({copy.id}). {plan_note} Runs and summaries "
                      "were not copied, and its schedule is off. Change its name, scope or terms in step 1."],
                     className="ok")
-    return msg, profile_table(), _profile_options(), copy.id, (tick or 0) + 1
+    return msg, profile_table(), copy.id, (tick or 0) + 1
 
 
 def delete_confirmed(n, pid, tick):
-    """(confirm style, message, table, picker options, picked, tick) after Delete in the confirmation."""
+    """(confirm style, message, table, picked, tick) after Delete in the confirmation."""
     from ...profiles import delete_profile
 
     if not n or not pid:
-        return no_update, no_update, no_update, no_update, no_update, no_update
+        return no_update, no_update, no_update, no_update, no_update
     if not profile_path(pid).exists():  # e.g. deleted in another tab
-        return {"display": "none"}, html.Span(f"The topic profile {pid} is already deleted.", className="warn"), \
-            profile_table(), _profile_options(), None, no_update
+        return {"display": "none"}, html.Span(f"The topic {pid} is already deleted.", className="warn"), \
+            profile_table(), None, no_update
     try:
         p = load_profile(pid)
         gone = delete_profile(pid)
     except (FileNotFoundError, ValueError) as exc:
-        return {"display": "none"}, html.Span(str(exc), className="bad"), no_update, no_update, no_update, no_update
-    msg = html.Span(f"Deleted the topic profile {p.name} ({p.id}), with {_count(gone['runs'], 'run', 'runs')} and "
+        return {"display": "none"}, html.Span(str(exc), className="bad"), no_update, no_update, no_update
+    msg = html.Span(f"Deleted the topic {p.name} ({p.id}), with {_count(gone['runs'], 'run', 'runs')} and "
                     f"{_count(gone['summaries'], 'summary', 'summaries')}.", className="ok")
-    return {"display": "none"}, msg, profile_table(), _profile_options(), None, (tick or 0) + 1
+    return {"display": "none"}, msg, profile_table(), None, (tick or 0) + 1
 
 
 def resume_offer(last, busy, st):
@@ -608,7 +640,7 @@ def digest_view(p):
 
 
 STEPS = [
-    ("Topic profile", "What to watch: make one with the assistant or the form, or change the picked one."),
+    ("Topic", "What to watch: describe it with the assistant or the form, or change an open topic."),
     ("Plan", "The AI proposes search terms per source. Edit them if you like, then approve."),
     ("Schedule or run", "Pick how often it runs (daily, weekly or every N days) and turn the schedule on, or run it once now."),
     ("Summary", "Each run makes a summary (and an email, if set up)."),
@@ -619,9 +651,9 @@ def workflow_state(profile_id: str | None) -> tuple[list[str], list[str]]:
     """Per step: done, current, todo or blocked, plus a short status line for the picked profile."""
     profiles, _ = list_profiles()
     if not profiles:
-        return ["current", "todo", "todo", "todo"], ["No topic profiles yet", "", "", ""]
+        return ["current", "todo", "todo", "todo"], ["No topics yet", "", "", ""]
     if not profile_id or profile_id not in {p.id for p in profiles}:
-        return ["current", "todo", "todo", "todo"], ["Pick one above, or make a new one", "", "", ""]
+        return ["current", "todo", "todo", "todo"], ["Describe it, then save", "", "", ""]
     p = load_profile(profile_id)
     st = get_storage()
     ps = plan_status(p, st)
@@ -640,7 +672,7 @@ def workflow_state(profile_id: str | None) -> tuple[list[str], list[str]]:
         notes.append("Rejected: make a new plan")
     else:
         states.append("current")
-        notes.append("Topic profile changed: make a new plan" if ps == "changed since approval" else "No plan yet")
+        notes.append("Topic changed: make a new plan" if ps == "changed since approval" else "No plan yet")
     if ps != "approved":
         states += ["todo", "todo"]
         notes += ["", ""]
@@ -709,21 +741,26 @@ def layout(_search: str = ""):
         dcc.Store(id="tick", data=0),
         dcc.Store(id="run-started", data=None),  # set when Run now or Resume starts a run; tells open Runs tabs
         dcc.Store(id="run-started-sink"),
-        html.H1("Topic Profiles"),
-        html.P("A topic profile says what to watch. HorizonScan's planner turns it into a search plan; you check, edit and "
+        dcc.Store(id="pick-profile", data=None),  # the open topic: set by a row click, Save, Clone and Delete
+        dcc.Store(id="adding", data=False),  # the Add a topic flow is open
+        html.H1("Topics"),
+        html.P("A topic says what to watch. HorizonScan's planner turns it into a search plan; you check, edit and "
                "approve the plan once, then schedule it or run it.", className="lede"),
-        html.Div(className="card", children=[html.H2("Your topic profiles", style={"marginTop": 0}),
-                                             html.Div(id="profile-table", children=profile_table())]),
         html.Div(className="card", children=[
-            html.Div(className="row", children=[
-                dcc.Dropdown(id="pick-profile", options=_profile_options(), placeholder="Pick a topic profile",
-                             className="grow"),
-                html.Button("New topic profile", id="new-profile", className="btn"),
+            html.H2("Your topics", style={"marginTop": 0}),
+            html.P("Click a topic to open it: its plan, schedule, runs and summary.", className="muted table-hint"),
+            html.Div(id="profile-table", children=profile_table()),
+            html.Div(id="topics-flash", className="flash")]),
+        html.Div(id="topic-workspace", className="card", style={"display": "none"}, children=[
+            html.Div(className="row workspace-head", children=[
+                html.H2(id="workspace-title", className="grow", style={"margin": 0}),
                 html.Button("Clone", id="clone-profile", className="btn", disabled=True,
-                            title="Copy the picked topic profile and its plan to a new one (not its runs or "
+                            title="Copy the picked topic and its plan to a new one (not its runs or "
                                   "summaries); the copy's schedule starts off"),
                 html.Button("Delete", id="delete-profile", className="btn danger", disabled=True,
-                            title="Delete the picked topic profile (asks first)")]),
+                            title="Delete the picked topic (asks first)"),
+                html.Button("Close", id="close-topic", className="btn",
+                            title="Close this topic (nothing is lost)")]),
             html.Div(id="delete-confirm", className="confirm danger", style={"display": "none"}, children=[
                 html.Div(id="delete-confirm-text"),
                 html.Div(className="row", style={"marginTop": "10px"}, children=[
@@ -733,13 +770,13 @@ def layout(_search: str = ""):
             # Plan messages sit above the panels, so they stay visible when approval opens step 3.
             dcc.Loading(html.Div(id="plan-result", className="flash")),
             panel(0, [
-                html.H2("Step 1 · Topic profile", className="panel-title"),
+                html.H2("Step 1 · Topic", className="panel-title"),
                 html.Div(id="profile-panel-head", className="row"),
                 html.Div(id="new-profile-tools", children=[
                 dcc.Tabs(id="make-tabs", value="chat", parent_className="seg", children=[
-                    dcc.Tab(label="Topic profile assistant", value="chat", children=[
-                        html.P("Chat with the assistant to draft a topic profile, or click Change this topic profile to "
-                               "change the picked one. It drafts the YAML below; you save it.", className="muted",
+                    dcc.Tab(label="Topic assistant", value="chat", children=[
+                        html.P("Chat with the assistant to draft a topic (for an open topic, click Change with the "
+                               "assistant). It drafts the YAML below; you save it.", className="muted",
                                style={"margin": "10px 0 6px"}),
                         html.Div(id="chat-log", className="chat", children=chat_view([])),
                         html.Div(className="chat-compose", children=[
@@ -764,14 +801,14 @@ def layout(_search: str = ""):
                     html.Div(id="overwrite-wrap", children=[dcc.Checklist(
                         id="overwrite", options=[{"label": " overwrite the existing file", "value": "yes"}], value=[])]),
                     html.Button("Check", id="check-draft", className="btn"),
-                    html.Button("Save topic profile", id="save-draft", className="btn primary")]),
+                    html.Button("Save topic", id="save-draft", className="btn primary")]),
                 html.Div(id="save-draft-result", style={"marginTop": "6px"}),
             ]),
             panel(1, [
                 html.H2("Step 2 · Plan", className="panel-title"),
                 html.Div(className="row", children=[
                     html.Button("Make a plan", id="make-plan", className="btn",
-                                title="Ask the Retrieval Planner (AI) for a plan. If this topic profile already has "
+                                title="Ask the Retrieval Planner (AI) for a plan. If this topic already has "
                                       "one, it is replaced; to adjust it, edit the table below and Approve plan."),
                     html.Button("Dry run", id="dry-run", className="btn",
                                 title="Search the sources that failed, changed or were not checked yet, with this "
@@ -808,7 +845,22 @@ def layout(_search: str = ""):
                 html.Div(id="digest-view"),
             ]),
         ]),
+        html.Div(id="add-topic-card", className="card", children=add_topic_doc()),
     ])
+
+
+def workspace_view(pid, adding):
+    """(workspace, Add a topic card, title, Clone/Delete, Add a topic explanation) for the open topic or Add a topic.
+
+    With a topic open, the Add a topic card shrinks to its button; with nothing open it explains the flow."""
+    valid = bool(pid) and pid in {p.id for p in list_profiles()[0]}
+    hidden, shown = {"display": "none"}, {}
+    if valid:
+        p = load_profile(pid)
+        return shown, shown, ["Topic: ", p.name, html.Span(f" ({p.id})", className="muted")], shown, hidden
+    if adding:
+        return shown, hidden, "Add a topic", hidden, hidden
+    return hidden, shown, "", hidden, shown
 
 
 def _check_view(text: str, saved: str = ""):
@@ -819,8 +871,8 @@ def _check_view(text: str, saved: str = ""):
     unsaved = bool(saved) and text.strip() != saved.strip()
     note = [html.Span(" · Unsaved changes: click Save changes to keep them.", className="warn")] if unsaved else []
     if res.ok:
-        return html.Div([html.Span(f"Topic profile check passed: {res.profile.id}", className="ok"), *note])
-    return html.Div([html.Span("Topic profile check failed. This YAML cannot be saved until it is fixed:",
+        return html.Div([html.Span(f"Topic check passed: {res.profile.id}", className="ok"), *note])
+    return html.Div([html.Span("Topic check failed. This YAML cannot be saved until it is fixed:",
                                className="bad"), *note,
                      html.Ul([html.Li(e) for e in res.errors])])
 
@@ -829,7 +881,7 @@ def save_outcome(text: str | None, overwrite, picked: str | None):
     """Check and save the YAML box: (message, check result when saved, else None)."""
     res = profile_check(text or "")
     if not res.ok:
-        return html.Span("Not saved: the YAML fails topic profile check (see above).", className="bad"), None
+        return html.Span("Not saved: the YAML fails topic check (see above).", className="bad"), None
     new_id, path = res.profile.id, profile_path(res.profile.id)
     if picked:  # editing the picked profile: it stays this profile
         if new_id != picked:
@@ -862,13 +914,13 @@ def editor_mode(pid: str | None, assist: bool):
     """
     if not pid:
         return ({}, "Draft (YAML)", "The assistant or the form fills this in; you can also type or paste YAML. "
-                "Nothing is saved until you click Save.", {}, "Save topic profile")
+                "Nothing is saved until you click Save.", {}, "Save topic")
     hint = ("Edit the YAML here and click Save changes. The check below runs as you type. "
             "Or click Change with the assistant to describe the change in plain words. "
-            "To start a new topic profile from this one, use Clone at the top.")
+            "To start a new topic from this one, use Clone at the top.")
     if assist:
         hint = "The assistant updates the YAML below as you chat. Nothing is saved until you click Save changes."
-    return ({} if assist else {"display": "none"}, "Topic profile (YAML)", hint, {"display": "none"}, "Save changes")
+    return ({} if assist else {"display": "none"}, "Topic (YAML)", hint, {"display": "none"}, "Save changes")
 
 
 def chat_status(state, sent: bool):
@@ -887,9 +939,9 @@ def chat_status(state, sent: bool):
         if state.check.ok:
             pid = state.check.profile.id
             return html.Div([html.Span(f"Draft ready: {pid}. ", className="ok"),
-                             "It passed topic profile check but is not saved yet. Review the YAML below, then click ",
+                             "It passed topic check but is not saved yet. Review the YAML below, then click ",
                              html.B("Save"), ". Or ask for a change here.", *notes])
-        return html.Div([html.Span("Draft made, but it fails topic profile check, so it cannot be saved yet. ",
+        return html.Div([html.Span("Draft made, but it fails topic check, so it cannot be saved yet. ",
                                    className="warn"), "See the errors below the YAML; ask for a fix or edit it.",
                          *notes])
     return html.Div([html.Span("The assistant has a question. ", className="warn"),
@@ -927,7 +979,7 @@ def register(app):
                   Output("schedule-view", "children"), Output("toggle-schedule", "children"),
                   Output("toggle-schedule", "disabled"), Output("run-now", "disabled"), Output("digest-view", "children"),
                   Output("delete-profile", "disabled"), Output("clone-profile", "disabled"),
-                  Input("step", "data"), Input("pick-profile", "value"), Input("tick", "data"))
+                  Input("step", "data"), Input("pick-profile", "data"), Input("tick", "data"))
     def render(step, pid, _tick):
         """Draw the strip and open one panel: the clicked step, or the picked profile's next step."""
         valid = pid in {p.id for p in list_profiles()[0]}
@@ -940,40 +992,55 @@ def register(app):
         classes = [_step_class(states[i], i == open_step) for i in range(len(STEPS))]
         styles = [{} if i == open_step else {"display": "none"} for i in range(len(STEPS))]
         if pid is None:
-            head = html.P("Making a new topic profile. Pick one above to work on it instead.", className="muted")
+            head = html.P("Describe the topic with the assistant or the form below, check the draft and save it. Then "
+                          "step 2 makes its plan.", className="muted")
             return (*kids, *classes, *styles, head, plan_view(None), True, True, True, True, "Make a plan",
-                    html.P("Pick a topic profile first.", className="muted"), "Turn schedule on", True, True,
-                    html.P("Pick a topic profile first.", className="muted"), True, True)
+                    html.P("Pick a topic first.", className="muted"), "Turn schedule on", True, True,
+                    html.P("Pick a topic first.", className="muted"), True, True)
         p = load_profile(pid)
         ps = plan_status(p)
         plan = latest_plan(pid)
         has_plan = plan is not None and plan.fingerprint == p.fingerprint and ps != "rejected"
-        head = [html.Span(["Picked: ", html.B(p.name), f" ({p.id})"]),
-                html.Button("Change with the assistant", id="edit-profile", className="btn",
-                            title="Open the topic profile assistant to change this profile in plain words")]
+        head = [html.Button("Change with the assistant", id="edit-profile", className="btn",
+                            title="Open the topic assistant to change this profile in plain words")]
         return (*kids, *classes, *styles, head, plan_editor(p, plan, ps), not has_plan, not has_plan, not has_plan,
                 not has_plan, "Replace with a new AI plan" if has_plan else "Make a plan", schedule_view(p, ps),
                 "Turn schedule off" if p.schedule_on else "Turn schedule on", ps != "approved", ps != "approved",
                 digest_view(p), False, False)
 
-    @app.callback(Output("pick-profile", "value", allow_duplicate=True),
+    @app.callback(Output("pick-profile", "data", allow_duplicate=True), Output("adding", "data", allow_duplicate=True),
                   Input({"type": "profile-row", "id": ALL}, "n_clicks"), prevent_initial_call=True)
     def pick_from_table(_clicks):
-        """A click on a row of Your profiles picks that profile for the panels below."""
+        """A click on a row of Your topics opens that topic below."""
         trig = ctx.triggered_id
         # Redrawing the table adds rows with n_clicks=0, which also fires this; only a real click counts.
         if not isinstance(trig, dict) or not ctx.triggered[0]["value"]:
-            return no_update
-        return trig["id"]
+            return no_update, no_update
+        return trig["id"], False
+
+    @app.callback(Output("topic-workspace", "style"), Output("add-topic-card", "style"),
+                  Output("workspace-title", "children"), Output("clone-profile", "style"),
+                  Output("delete-profile", "style"), Output("add-topic-doc", "style"),
+                  Input("pick-profile", "data"), Input("adding", "data"), Input("tick", "data"))
+    def show_workspace(pid, adding, _tick):
+        """The step-by-step flow shows only for an open topic or while adding one; otherwise Add a topic."""
+        work, add, title, tools, doc = workspace_view(pid, adding)
+        return work, add, title, tools, tools, doc
+
+    @app.callback(Output("pick-profile", "data", allow_duplicate=True), Output("adding", "data", allow_duplicate=True),
+                  Output("step", "data", allow_duplicate=True),
+                  Input("close-topic", "n_clicks"), prevent_initial_call=True)
+    def close_topic(n):
+        return (None, False, None) if n else (no_update, no_update, no_update)
 
     @app.callback(Output({"type": "profile-row", "id": ALL}, "className"),
-                  Input("pick-profile", "value"), Input("profile-table", "children"),
+                  Input("pick-profile", "data"), Input("profile-table", "children"),
                   State({"type": "profile-row", "id": ALL}, "id"))
     def mark_picked_row(pid, _table, row_ids):
         return ["pick-row selected" if r["id"] == pid else "pick-row" for r in row_ids]
 
     @app.callback(Output("step", "data"), [Input(f"wf-{i}", "n_clicks") for i in range(len(STEPS))],
-                  Input("pick-profile", "value"), prevent_initial_call=True)
+                  Input("pick-profile", "data"), prevent_initial_call=True)
     def choose_step(*args):
         trig = ctx.triggered_id
         if isinstance(trig, str) and trig.startswith("wf-"):
@@ -989,11 +1056,11 @@ def register(app):
     @app.callback(Output("plan-result", "children"), Output("tick", "data"), Output("step", "data", allow_duplicate=True),
                   Output("profile-table", "children"),
                   Input("make-plan", "n_clicks"), Input("approve-plan", "n_clicks"), Input("discard-edits", "n_clicks"),
-                  State("pick-profile", "value"), State("tick", "data"), *plan_edits, prevent_initial_call=True)
+                  State("pick-profile", "data"), State("tick", "data"), *plan_edits, prevent_initial_call=True)
     def plan_actions(_m, _a, _d, pid, tick, t_ids, t_vals, q_ids, q_vals, f_vals):
         trig = ctx.triggered_id
         if not pid:
-            return html.Span("Pick a topic profile first.", className="warn"), no_update, no_update, no_update
+            return html.Span("Pick a topic first.", className="warn"), no_update, no_update, no_update
         try:
             if trig == "make-plan":
                 plan = make_plan(load_profile(pid))
@@ -1028,7 +1095,7 @@ def register(app):
     @app.callback(Output("dry-confirm", "style"), Output("dry-confirm-text", "children"),
                   Output("dry-pending", "data"),
                   Input("dry-run", "n_clicks"), Input("dry-run-all", "n_clicks"), Input("dry-confirm-cancel", "n_clicks"),
-                  State("pick-profile", "value"), *plan_edits, prevent_initial_call=True)
+                  State("pick-profile", "data"), *plan_edits, prevent_initial_call=True)
     def ask_dry_run(n, n_all, _cancel, pid, *edits):
         """Dry run and Dry run all first show what will happen and ask to confirm."""
         hidden = {"display": "none"}
@@ -1044,7 +1111,7 @@ def register(app):
     @app.callback(Output("dry-view", "children"), Output("dry-tick", "disabled"),
                   Output("dry-confirm", "style", allow_duplicate=True), Output("dry-pending", "data", allow_duplicate=True),
                   Output("dry-refresh", "style"),
-                  Input("dry-confirm-go", "n_clicks"), State("dry-pending", "data"), State("pick-profile", "value"),
+                  Input("dry-confirm-go", "n_clicks"), State("dry-pending", "data"), State("pick-profile", "data"),
                   *plan_edits, prevent_initial_call=True)
     def start_dry_run(n, pending, pid, *edits):
         """Start the confirmed dry run, with the plan as shown in the boxes (edits included, not saved)."""
@@ -1063,7 +1130,7 @@ def register(app):
     @app.callback(Output("dry-view", "children", allow_duplicate=True),
                   Output("dry-tick", "disabled", allow_duplicate=True),
                   Output("dry-refresh", "style", allow_duplicate=True),
-                  Input("dry-tick", "n_intervals"), Input("dry-refresh", "n_clicks"), State("pick-profile", "value"),
+                  Input("dry-tick", "n_intervals"), Input("dry-refresh", "n_clicks"), State("pick-profile", "data"),
                   prevent_initial_call=True)
     def poll_dry_run(_n, _refresh, pid):
         """Every second while a dry run is going, or on Refresh: show its latest progress."""
@@ -1080,7 +1147,7 @@ def register(app):
                   Output("dry-tick", "disabled", allow_duplicate=True),
                   Output("dry-refresh", "style", allow_duplicate=True),
                   Output("dry-confirm", "style", allow_duplicate=True), Output("dry-pending", "data", allow_duplicate=True),
-                  Input("pick-profile", "value"), prevent_initial_call=True)
+                  Input("pick-profile", "data"), prevent_initial_call=True)
     def clear_dry_run(pid):
         """Show the picked profile's dry run; keep polling if it is still going (e.g. after switching back)."""
         from ... import dry_run as dr
@@ -1093,11 +1160,11 @@ def register(app):
                   Output("profile-table", "children", allow_duplicate=True),
                   Output("run-started", "data", allow_duplicate=True),
                   Input("toggle-schedule", "n_clicks"), Input("run-now", "n_clicks"),
-                  State("pick-profile", "value"), State("tick", "data"), prevent_initial_call=True)
+                  State("pick-profile", "data"), State("tick", "data"), prevent_initial_call=True)
     def run_actions(_t, _r, pid, tick):
         trig = ctx.triggered_id
         if not pid:
-            return html.Span("Pick a topic profile first.", className="warn"), no_update, no_update, no_update
+            return html.Span("Pick a topic first.", className="warn"), no_update, no_update, no_update
         try:
             p = load_profile(pid)
             if plan_status(p) != "approved":
@@ -1119,14 +1186,14 @@ def register(app):
             return html.Span(str(exc), className="bad"), no_update, no_update, no_update
 
     @app.callback(Output("action-result", "children", allow_duplicate=True), Output("tick", "data", allow_duplicate=True),
-                  Input("cadence-pick", "value"), Input("cadence-days", "value"), State("pick-profile", "value"),
+                  Input("cadence-pick", "value"), Input("cadence-days", "value"), State("pick-profile", "data"),
                   State("tick", "data"), prevent_initial_call=True)
     def pick_cadence(cadence, days, pid, tick):
         return cadence_picked(pid, cadence, days, tick)
 
     @app.callback(Output("delete-confirm", "style"), Output("delete-confirm-text", "children"),
                   Input("delete-profile", "n_clicks"), Input("delete-confirm-cancel", "n_clicks"),
-                  Input("pick-profile", "value"), prevent_initial_call=True)
+                  Input("pick-profile", "data"), prevent_initial_call=True)
     def ask_delete(_d, _c, pid):
         """Delete first says what it will remove and asks to confirm; Cancel or picking another profile hides it."""
         hide = ({"display": "none"}, no_update)
@@ -1138,20 +1205,18 @@ def register(app):
             return {}, html.Span(str(exc), className="bad")
 
     @app.callback(Output("delete-confirm", "style", allow_duplicate=True),
-                  Output("plan-result", "children", allow_duplicate=True),
+                  Output("topics-flash", "children", allow_duplicate=True),
                   Output("profile-table", "children", allow_duplicate=True),
-                  Output("pick-profile", "options", allow_duplicate=True),
-                  Output("pick-profile", "value", allow_duplicate=True), Output("tick", "data", allow_duplicate=True),
-                  Input("delete-confirm-go", "n_clicks"), State("pick-profile", "value"), State("tick", "data"),
+                  Output("pick-profile", "data", allow_duplicate=True), Output("tick", "data", allow_duplicate=True),
+                  Input("delete-confirm-go", "n_clicks"), State("pick-profile", "data"), State("tick", "data"),
                   prevent_initial_call=True)
     def do_delete(n, pid, tick):
         return delete_confirmed(n, pid, tick)
 
     @app.callback(Output("plan-result", "children", allow_duplicate=True),
                   Output("profile-table", "children", allow_duplicate=True),
-                  Output("pick-profile", "options", allow_duplicate=True),
-                  Output("pick-profile", "value", allow_duplicate=True), Output("tick", "data", allow_duplicate=True),
-                  Input("clone-profile", "n_clicks"), State("pick-profile", "value"), State("tick", "data"),
+                  Output("pick-profile", "data", allow_duplicate=True), Output("tick", "data", allow_duplicate=True),
+                  Input("clone-profile", "n_clicks"), State("pick-profile", "data"), State("tick", "data"),
                   prevent_initial_call=True)
     def do_clone(n, pid, tick):
         return clone_clicked(n, pid, tick)
@@ -1184,12 +1249,16 @@ def register(app):
         """,
         Output("run-started-sink", "data"), Input("run-started", "data"), prevent_initial_call=True)
 
-    @app.callback(Output("pick-profile", "value", allow_duplicate=True), Output("chat-store", "data", allow_duplicate=True),
+    @app.callback(Output("pick-profile", "data", allow_duplicate=True), Output("chat-store", "data", allow_duplicate=True),
                   Output("chat-log", "children", allow_duplicate=True), Output("draft-yaml", "value", allow_duplicate=True),
                   Output("step", "data", allow_duplicate=True), Output("overwrite", "value", allow_duplicate=True),
+                  Output("adding", "data", allow_duplicate=True),
                   Input("new-profile", "n_clicks"), prevent_initial_call=True)
-    def new_profile(_n):
-        return None, {"messages": [], "calls": 0, "draft": ""}, chat_view([]), "", 0, []  # load_picked clears the rest
+    def new_profile(n):
+        """Add a topic: open the step-by-step flow at step 1 with an empty draft (load_picked clears the rest)."""
+        if not n:
+            return (no_update,) * 7
+        return None, {"messages": [], "calls": 0, "draft": ""}, chat_view([]), "", 0, [], True
 
     # Show the user's message and a "Thinking" line at once, in the browser; the reply replaces them.
     app.clientside_callback(
@@ -1203,7 +1272,7 @@ def register(app):
             const log = Array.from(document.querySelectorAll('#chat-log > .msg')).map(el => div(el.className,
                 [div('who', el.querySelector('.who').innerText), div('', el.lastChild.innerText)]));
             log.push(div('msg user', [div('who', 'You'), div('', text.trim())]));
-            log.push(div('msg assistant thinking', [div('who', 'Topic profile assistant'),
+            log.push(div('msg assistant thinking', [div('who', 'Topic assistant'),
                 div('', 'Thinking… (usually 10 to 30 seconds)')]));
             return [log, true];
         }
@@ -1233,7 +1302,7 @@ def register(app):
     @app.callback(Output("draft-yaml", "value", allow_duplicate=True), Output("chat-store", "data", allow_duplicate=True),
                   Output("chat-log", "children", allow_duplicate=True), Output("make-tabs", "value"),
                   Output("overwrite", "value", allow_duplicate=True), Output("assist-open", "data", allow_duplicate=True),
-                  Input("edit-profile", "n_clicks"), State("pick-profile", "value"), State("draft-yaml", "value"),
+                  Input("edit-profile", "n_clicks"), State("pick-profile", "data"), State("draft-yaml", "value"),
                   prevent_initial_call=True)
     def edit(n, pid, current):
         """Open the assistant on the picked profile (the button is redrawn, so check it was pressed).
@@ -1254,7 +1323,7 @@ def register(app):
                   Output("overwrite", "value", allow_duplicate=True), Output("assist-open", "data"),
                   Output("save-draft-result", "children", allow_duplicate=True),
                   Output("just-saved", "data", allow_duplicate=True),
-                  Input("pick-profile", "value"), State("just-saved", "data"), prevent_initial_call=True)
+                  Input("pick-profile", "data"), State("just-saved", "data"), prevent_initial_call=True)
     def load_picked(pid, just_saved):
         """Picking a profile puts its YAML in the box, ready to edit; no profile clears the box for a new one.
 
@@ -1264,7 +1333,7 @@ def register(app):
 
     @app.callback(Output("new-profile-tools", "style"), Output("draft-title", "children"),
                   Output("draft-hint", "children"), Output("overwrite-wrap", "style"),
-                  Output("save-draft", "children"), Input("pick-profile", "value"), Input("assist-open", "data"))
+                  Output("save-draft", "children"), Input("pick-profile", "data"), Input("assist-open", "data"))
     def mode(pid, assist):
         valid = bool(pid) and pid in {p.id for p in list_profiles()[0]}
         return editor_mode(pid if valid else None, bool(assist))
@@ -1290,14 +1359,14 @@ def register(app):
         return _check_view(text, saved)
 
     @app.callback(Output("save-draft-result", "children"), Output("profile-table", "children", allow_duplicate=True),
-                  Output("pick-profile", "options"), Output("pick-profile", "value"),
+                  Output("pick-profile", "data"),
                   Output("draft-yaml", "value", allow_duplicate=True), Output("draft-saved", "data", allow_duplicate=True),
                   Output("tick", "data", allow_duplicate=True), Output("just-saved", "data"),
                   Input("save-draft", "n_clicks"), State("draft-yaml", "value"), State("overwrite", "value"),
-                  State("pick-profile", "value"), State("tick", "data"), prevent_initial_call=True)
+                  State("pick-profile", "data"), State("tick", "data"), prevent_initial_call=True)
     def save(_n, text, overwrite, picked, tick):
         msg, res = save_outcome(text, overwrite, picked)
         if res is None:
-            return msg, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+            return msg, no_update, no_update, no_update, no_update, no_update, no_update
         saved = to_yaml(res.profile)
-        return msg, profile_table(), _profile_options(), res.profile.id, saved, saved, (tick or 0) + 1, res.profile.id
+        return msg, profile_table(), res.profile.id, saved, saved, (tick or 0) + 1, res.profile.id

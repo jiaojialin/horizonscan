@@ -77,6 +77,29 @@ table.t tr.pick-row { cursor: pointer; }
 table.t tr.pick-row:hover td { background: var(--chip); }
 table.t tr.pick-row.selected td { background: var(--accent-soft); }
 table.t tr.pick-row.selected td:first-child { box-shadow: 2px 0 0 var(--accent) inset; }
+/* Rows open a topic: say so with an "Open ›" cue that lights up on hover and on the open row. */
+.table-hint { margin: -4px 0 10px; }
+table.t td.row-open-cell { text-align: right; white-space: nowrap; width: 1%; }
+.row-open { color: var(--muted); font-size: .8rem; font-weight: 500; padding: 3px 8px; border: 1px solid var(--line);
+  border-radius: 6px; }
+table.t tr.pick-row:hover .row-open, table.t tr.pick-row.selected .row-open { color: var(--accent);
+  border-color: var(--accent); }
+table.t tr.pick-row:focus-within td, table.t tr.pick-row:active td { background: var(--accent-soft); }
+.workspace-head { margin-bottom: 4px; }
+/* Add a topic: the flow, as numbered steps joined by arrows (a column on narrow screens). */
+.topic-flow { list-style: none; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px 18px;
+  margin: 16px 0; padding: 0; }
+.topic-flow-step { position: relative; border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
+.topic-flow-step + .topic-flow-step::before { content: "→"; position: absolute; left: -15px; top: 18px;
+  color: var(--muted); }
+.topic-flow-num { display: inline-flex; width: 22px; height: 22px; border-radius: 50%; align-items: center;
+  justify-content: center; font-size: .75rem; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.topic-flow-title { font-weight: 600; margin: 8px 0 4px; }
+.topic-flow-text { color: var(--muted); font-size: .85rem; line-height: 1.45; }
+@media (max-width: 900px) {
+  .topic-flow { grid-template-columns: 1fr; }
+  .topic-flow-step + .topic-flow-step::before { content: "↓"; left: 50%; top: -15px; }
+}
 
 /* Buttons: small, quiet; primary is solid near-black (white in dark mode) */
 .btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; border: 1px solid var(--line-strong);
@@ -110,7 +133,7 @@ label { font-size: .8rem; color: var(--muted); display: block; margin: 10px 0 4p
 .status-delivered { color: var(--ok); } .status-held_for_review, .status-fallback { color: var(--warn); }
 .status-failed, .status-rejected { color: var(--bad); } .status-running, .status-queued { color: var(--accent); }
 
-/* A small segmented switch, used for "Topic profile assistant | Form" (Dash Tabs with parent_className="seg") */
+/* A small segmented switch, used for "Topic assistant | Form" (Dash Tabs with parent_className="seg") */
 html body .seg .tab-container { display: inline-flex !important; width: fit-content !important; gap: 2px; padding: 3px; margin: 4px 0 2px;
   background: var(--chip); border: 1px solid var(--line); border-radius: 8px; border-bottom: 1px solid var(--line); }
 html body .seg .tab { flex: none !important; width: auto !important; padding: 5px 14px; border: none !important; border-radius: 6px; background: transparent;

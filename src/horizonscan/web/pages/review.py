@@ -17,7 +17,7 @@ TRIGGER_TEXT = {
     "held_back_chunk": "Ingestion held back a chunk",
     "relevance_gate_failed": "Retrieval failed the relevance gate",
     "no_branch_passed": "No branch passed the final gate",
-    "plan_change": "A topic profile changed",
+    "plan_change": "A topic changed",
 }
 ACTION_TEXT = {"approve": "Approve", "edit": "Save edits and approve", "reject": "Reject", "keep": "Keep (cautious wording)",
                "remove": "Remove the claim", "drop": "Drop", "widen": "Widen the topic", "skip": "Skip the run",
@@ -153,7 +153,7 @@ def case_card(case):
         for t in ctx_.get("themes", []):
             body.append(html.P(f"{t['label']}: best similarity {t['top_similarity']} after queries: "
                                f"{'; '.join(t['queries'][:4])}", className="muted"))
-        body.append(html.P(["To widen the topic, edit the topic profile on the ", dcc.Link("Topic Profiles page", href="/profiles"),
+        body.append(html.P(["To widen the topic, edit the topic on the ", dcc.Link("Topics page", href="/profiles"),
                             " and approve a new plan."]))
     body.append(html.Div(className="row", children=[
         html.Button(ACTION_TEXT[a], id={"type": "decide", "case": case.case_id, "action": a},

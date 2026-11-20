@@ -4,7 +4,7 @@
   Linux    $XDG_DATA_HOME/horizonscan (default ~/.local/share/horizonscan)
   Windows  %LOCALAPPDATA%\\horizonscan
 
-with `profiles/` (one YAML per topic profile) and `data/` (SQLite, the vector index, digests, logs)
+with `profiles/` (one YAML per topic) and `data/` (SQLite, the vector index, digests, logs)
 inside it. Living outside the project folder, they survive a new version, a re-clone or a re-install,
 like the keys in secret_store.py.
 
@@ -141,7 +141,7 @@ def migrate_legacy(project_root: Path, data: Path, profiles: Path) -> dict[str, 
                 shutil.copy2(path, profiles / path.name)
                 result["profiles"] += 1
             (old_profiles / MOVED_NOTE).write_text(
-                f"HorizonScan now keeps your topic profiles in:\n  {profiles}\n"
+                f"HorizonScan now keeps your topics in:\n  {profiles}\n"
                 f"The YAML files here (other than {EXAMPLE_PROFILE}) are old copies; you can delete them.\n",
                 encoding="utf-8")
         stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")

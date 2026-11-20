@@ -1,11 +1,11 @@
-"""Versions of a topic profile, and the time window each run searches.
+"""Versions of a topic, and the time window each run searches.
 
-A version is one approved search: the topic profile's fingerprint (every field that changes what a run fetches) plus
+A version is one approved search: the topic's fingerprint (every field that changes what a run fetches) plus
 the approved plan's terms, qualifiers and feeds. Approving a plan whose content differs from every earlier version
 makes a new version; approving the same content again keeps its number. Each run records the version it used.
 
 The first run of a version looks back first_run_window_days; later runs of that version pick up where the previous
-successful one ended. So after the topic profile or its plan changes, the new search covers the full window once
+successful one ended. So after the topic or its plan changes, the new search covers the full window once
 (items an earlier version already used are still skipped as duplicates), and runs never search the same days twice
 with the same search. Runs from before versions existed count as version 1.
 """

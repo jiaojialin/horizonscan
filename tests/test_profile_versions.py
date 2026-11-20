@@ -1,4 +1,4 @@
-"""Versions of a topic profile's search: the first run of a version looks back first_run_window_days, later runs
+"""Versions of a topic's search: the first run of a version looks back first_run_window_days, later runs
 of that version pick up where the last one ended."""
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
-# An example topic profile. HorizonScan ignores this file (example.yaml); copy it to <id>.yaml to use it,
-# or make a profile on the Profiles page.
+# An example topic. HorizonScan ignores this file (example.yaml); copy it to <id>.yaml to use it,
+# or add a topic on the Topics page.
 id: foundation-models
 name: New foundation models
 scope: >
