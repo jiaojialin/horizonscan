@@ -439,7 +439,9 @@ def schedule_view(p, ps: str):
                                                    step=1, debounce=True, value=p.cadence_days or DEFAULT_CUSTOM_DAYS,
                                                    className="days"), "days"])]),
         html.P(["Schedule: ", html.B("on" if p.schedule_on else "off", className="ok" if p.schedule_on else "muted"),
-                f" · {p.cadence_label}" + (f" · next run {_fmt(nxt) if nxt else 'now'}" if p.schedule_on else "")]),
+                f" · {p.cadence_label}" + (f" · next run {_fmt(nxt) if nxt else 'now'}" if p.schedule_on else ""),
+                html.Span(" (a retry, because the last run failed)", className="warn")
+                if p.schedule_on and runs and runs[-1].status == "failed" else None]),
         html.P(["Last run: ", _fmt(runs[-1].started_at) + f" ({runs[-1].status})" if runs else "never",
                 " · ", dcc.Link("all runs", href="/runs")]),
         html.P(f"A run is {busy.status} now." if busy else "", className="warn") if busy else None,

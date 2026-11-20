@@ -77,6 +77,8 @@ run:
   label_call_budget: 10
   first_run_window_days: 30
   schedule_check_minutes: 60
+  failed_retry_hours: 1            # a scheduled topic profile whose last run failed tries again after this, doubling
+                                   # with each failure in a row, up to its cadence
   progress_poll_seconds: 1        # how often the Runs and Evaluation pages refresh while something runs
   idle_poll_seconds: 30            # ... and while nothing does
   fallback_top_items: 10
