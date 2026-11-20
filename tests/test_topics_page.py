@@ -48,7 +48,7 @@ def test_add_a_topic_explains_the_flow(keys):
     doc = str(page.add_topic_doc())
     for step in ("Describe the topic", "Make a plan", "Review and approve", "Schedule or run", "Read the summary"):
         assert step in doc
-    assert "new-profile" in doc and "Add a topic" in doc
+    assert "new-profile" in doc and "Add a topic" in doc and "How to ask HorizonScan to follow a topic" in doc
 
 
 def _callback(app, output_start):

@@ -84,7 +84,7 @@ def add_topic_doc():
     """What a topic is and how it works, with the button that starts the step-by-step flow."""
     return [
         html.Div(className="row", children=[
-            html.H2("Add a topic", className="grow", style={"margin": 0}),
+            html.H2("How to ask HorizonScan to follow a topic", className="grow", style={"margin": 0}),
             html.Button("Add a topic", id="new-profile", className="btn primary")]),
         html.Div(id="add-topic-doc", style={"marginTop": "10px"}, children=[
         html.P("A topic tells HorizonScan what to watch for you, such as \"open-weight coding models\" or \"agent "
