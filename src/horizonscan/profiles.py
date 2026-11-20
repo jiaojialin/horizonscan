@@ -1,4 +1,4 @@
-"""Load, validate and fingerprint topic profiles (one YAML file per topic)."""
+"""Load, validate and fingerprint topics (one YAML file per topic)."""
 from __future__ import annotations
 
 import difflib
@@ -31,7 +31,7 @@ def profile_check(text_or_data: str | dict) -> CheckResult:
     except yaml.YAMLError as exc:
         return CheckResult(False, None, [_yaml_error(exc)])
     if not isinstance(data, dict):
-        return CheckResult(False, None, ["a topic profile must be a YAML mapping of keys to values, "
+        return CheckResult(False, None, ["a topic must be a YAML mapping of keys to values, "
                                          "one per line, like 'name: My topic'"])
     errors = []
     allowed = [k for k in Profile.model_fields if k != "fingerprint"]
@@ -41,9 +41,9 @@ def profile_check(text_or_data: str | dict) -> CheckResult:
             errors.append(f"{key}: unknown key" + (f" (did you mean '{close[0]}'?)" if close else "")
                           + f". Allowed keys: {', '.join(allowed)}")
     if not data.get("scope"):
-        errors.append("scope: a topic profile must name a scope")
+        errors.append("scope: a topic must name a scope")
     if data.get("first_run_window_days", data.get("window_days")) in (None, ""):
-        errors.append("first_run_window_days: a topic profile must set how far back a first run looks")
+        errors.append("first_run_window_days: a topic must set how far back a first run looks")
     data.pop("fingerprint", None)
     try:
         profile = Profile.model_validate(data)
@@ -155,7 +155,7 @@ def clone_id(profile_id: str, directory: Path | None = None) -> str:
 
 
 def clone_profile(profile_id: str, storage=None, directory: Path | None = None):
-    """Copy a topic profile and its current plan; runs, summaries and ratings stay with the original.
+    """Copy a topic and its current plan; runs, summaries and ratings stay with the original.
 
     The copy gets a new id (clone_id) and "(copy)" after its name, and its schedule starts off. The plan is
     copied only when it still matches the profile (approved, or waiting for approval); the copy waits for your
@@ -185,9 +185,9 @@ def clone_profile(profile_id: str, storage=None, directory: Path | None = None):
 
 
 def delete_profile(profile_id: str, storage=None, directory: Path | None = None) -> dict[str, int]:
-    """Delete a topic profile: its YAML file, plans, runs, summaries, ratings and dry run results.
+    """Delete a topic: its YAML file, plans, runs, summaries, ratings and dry run results.
 
-    Fetched items and chunks stay: they are a cache shared by every topic profile. Refuses (ValueError) while a run
+    Fetched items and chunks stay: they are a cache shared by every topic. Refuses (ValueError) while a run
     or a dry run of the profile is going. Returns how many runs and summaries were removed.
     """
     from . import checkpoint, dry_run, versions
@@ -201,10 +201,10 @@ def delete_profile(profile_id: str, storage=None, directory: Path | None = None)
         raise FileNotFoundError(f"{path.name} does not exist")
     st = storage or get_storage()
     if active_run(profile_id, st):
-        raise ValueError("A run of this topic profile is going. Wait for it to finish, then delete it.")
+        raise ValueError("A run of this topic is going. Wait for it to finish, then delete it.")
     current = dry_run._runs.get(profile_id)
     if current is not None and current.status == "running":
-        raise ValueError("A dry run of this topic profile is going. Wait for it to finish, then delete it.")
+        raise ValueError("A dry run of this topic is going. Wait for it to finish, then delete it.")
     run_ids = [r.run_id for r in st.find(Run, profile_id=profile_id)]
     digest_ids = [d.digest_id for d in st.find(Digest, profile_id=profile_id)]
     with st.transaction():

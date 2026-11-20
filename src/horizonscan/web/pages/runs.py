@@ -25,8 +25,8 @@ def _runs(limit: int = 60) -> list[Run]:
 # What each stage is: who runs it (an agent, code, or code with one LLM call per item), and what it does.
 NODES = {
     "check": ("Code", "Input checks",
-              "Checks the run may start: the topic profile is valid, the required keys are set, and there is an approved "
-              "plan for the topic profile as it is now. Otherwise the run stops here."),
+              "Checks the run may start: the topic is valid, the required keys are set, and there is an approved "
+              "plan for the topic as it is now. Otherwise the run stops here."),
     "learn": ("Code", "Preference learner",
               "Applies your feedback on earlier digests (relevant, not relevant, noise) to the source and feed "
               "weights, so this run ranks results accordingly."),
@@ -364,7 +364,7 @@ def live_view():
         return [_run_card(r) for r in active]
     done = [r for r in runs if r.mode == "full"]
     if not done:
-        return html.P("No run is running. Start one with Run now on the Topic Profiles page.", className="muted")
+        return html.P("No run is running. Start one with Run now on the Topics page.", className="muted")
     return [html.P("No run is running now. The last run:", className="muted"),
             _run_card(done[0], f"Finished {done[0].ended_at or done[0].started_at:%Y-%m-%d %H:%M}")]
 
@@ -391,7 +391,7 @@ def history_view():
                                                         resume_control(r, st)])),
         ]))
     return html.Table(className="t", children=[
-        html.Thead(html.Tr([html.Th(x) for x in ["Started", "Topic profile", "Mode", "Status", "LLM calls", "Tokens", "Time",
+        html.Thead(html.Tr([html.Th(x) for x in ["Started", "Topic", "Mode", "Status", "LLM calls", "Tokens", "Time",
                                                  "Alerts", ""]])),
         html.Tbody(rows or [html.Tr(html.Td("No finished runs yet.", colSpan=9, className="muted"))])])
 

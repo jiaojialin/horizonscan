@@ -24,7 +24,7 @@ from .pages import digests, evaluation, profiles, review, runs, setup, welcome
 
 PAGES = [  # in sidebar order; the last one (Settings) sits at the bottom
     ("/", "Summary", digests),
-    ("/profiles", "Topic Profiles", profiles),
+    ("/profiles", "Topics", profiles),
     ("/review", "Review", review),
     ("/runs", "Runs", runs),
     ("/evaluation", "Evaluation", evaluation),

@@ -21,7 +21,7 @@ def _digest_options(profile_id: str | None):
 
 
 def _profiles_with_digests():
-    """Topic profiles that have at least one summary, newest summary first. Others have nothing to show here."""
+    """Topics that have at least one summary, newest summary first. Others have nothing to show here."""
     profiles, _ = list_profiles()
     newest: dict[str, object] = {}
     for d in get_storage().all(Digest):
@@ -39,7 +39,7 @@ def _fb_buttons(target_id: str, kind: str, rated: str | None):
 
 def render(digest_id: str | None):
     if not digest_id:
-        return html.P("Pick a topic profile and a digest.", className="muted")
+        return html.P("Pick a topic and a digest.", className="muted")
     st = get_storage()
     d = st.get(Digest, digest_id)
     if d is None:
@@ -119,7 +119,7 @@ def render(digest_id: str | None):
     suggestions = feed_removal_suggestions(d.profile_id)
     if suggestions:
         body.append(html.Div(className="notice", children=[
-            "Several items from these feeds were flagged as noise. Consider removing them from the topic profile (a topic profile "
+            "Several items from these feeds were flagged as noise. Consider removing them from the topic (a topic "
             "change needs a new plan approval): ", html.Ul([html.Li(f) for f in suggestions])]))
     return html.Div(body)
 
@@ -132,7 +132,7 @@ def _getting_started() -> list:
     if missing:
         return [html.Div(className="notice", children=[
             f"To get started, add your API keys ({', '.join(missing)}) on the ", dcc.Link("Settings", href="/settings"),
-            " page, then make a topic profile on the ", dcc.Link("Topic Profiles", href="/profiles"), " page."])]
+            " page, then make a topic on the ", dcc.Link("Topics", href="/profiles"), " page."])]
     return []
 
 
@@ -157,12 +157,12 @@ def layout(search: str = ""):
         *_getting_started(),
         html.Div(className="row", children=[
             dcc.Dropdown(id="dg-profile", options=[{"label": p.name, "value": p.id} for p in profiles], value=profile_id,
-                         placeholder="Topic profile", clearable=False, className="grow"),
+                         placeholder="Topic", clearable=False, className="grow"),
             dcc.Dropdown(id="dg-digest", options=opts, value=digest_id, placeholder="Summary", clearable=False,
                          className="grow")]),
         html.Div(className="split", style={"marginTop": "14px"}, children=[
             html.Div(className="card", id="dg-body", children=render(digest_id) if profiles else html.P(
-                ["No summaries yet. Run a topic profile on the ", dcc.Link("Topic Profiles", href="/profiles"),
+                ["No summaries yet. Run a topic on the ", dcc.Link("Topics", href="/profiles"),
                  " page; its summary shows up here."], className="muted")),
             html.Div(className="card sidepanel", children=[
                 html.H3("Cited chunk", style={"marginTop": 0}), html.Div(id="dg-chunk", className="muted",
@@ -223,4 +223,4 @@ def register(app):
             ch = next(iter(st.find(Chunk, item_id=t["target"])), None)
             theme = ch.theme_id if ch else None
         record(d.run_id, d.profile_id, t["target"], t["rating"], source_feed=feed, theme_id=theme, note=note)
-        return f"Saved: {t['rating'].replace('_', ' ')}. It applies before the next run of this topic profile.", render(did)
+        return f"Saved: {t['rating'].replace('_', ' ')}. It applies before the next run of this topic.", render(did)

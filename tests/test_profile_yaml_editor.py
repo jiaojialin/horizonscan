@@ -22,9 +22,9 @@ def test_editor_mode_for_new_and_picked_profiles():
     from horizonscan.web.pages.profiles import editor_mode
 
     tools, title, _, overwrite, label = editor_mode(None, False)
-    assert tools == {} and title == "Draft (YAML)" and overwrite == {} and label == "Save topic profile"
+    assert tools == {} and title == "Draft (YAML)" and overwrite == {} and label == "Save topic"
     tools, title, hint, overwrite, label = editor_mode("ed1", False)
-    assert tools == {"display": "none"} and title == "Topic profile (YAML)" and "Draft" not in title
+    assert tools == {"display": "none"} and title == "Topic (YAML)" and "Draft" not in title
     assert overwrite == {"display": "none"} and label == "Save changes" and "Edit the YAML" in hint
     tools, *_ = editor_mode("ed1", True)
     assert tools == {}  # Change with the assistant opens the chat

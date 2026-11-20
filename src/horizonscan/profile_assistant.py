@@ -1,4 +1,4 @@
-"""Profile assistant: a chat that drafts or changes a topic profile. It saves nothing.
+"""Profile assistant: a chat that drafts or changes a topic. It saves nothing.
 
 It sees only the user's messages, the profile schema, the list of sources and the
 default feeds, never harvested text. It picks sources only from the fixed list and
@@ -116,7 +116,7 @@ def reply(state: ChatState, user_message: str, llm: LLM | None = None) -> ChatSt
                        "start a new draft."]
         return state
     if llm is None and get_llm().mode in ("live", "record") and not get_secret("ANTHROPIC_API_KEY"):
-        state.notes = ["The topic profile assistant needs ANTHROPIC_API_KEY. Paste it on the Settings page, or use the Form tab."]
+        state.notes = ["The topic assistant needs ANTHROPIC_API_KEY. Paste it on the Settings page, or use the Form tab."]
         return state
     state.messages.append({"role": "user", "content": user_message})
     feeds = "\n".join(f"- {u} ({k})" for u, k in default_feeds())

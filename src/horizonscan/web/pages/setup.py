@@ -103,7 +103,7 @@ def layout(_search: str = ""):
         html.P("Keys are stored outside the HorizonScan folder, so they survive new versions and re-installs, "
                "and are shown here only by their last 4 characters.", className="lede"),
         html.P(["Stored in: ", html.B(store_label())], className="muted"),
-        html.P(["Topic profiles and run history are kept in: ", html.B(str(app_home())),
+        html.P(["Topics and run history are kept in: ", html.B(str(app_home())),
                 " (outside the HorizonScan folder, so they also survive re-installs)."], className="muted"),
         html.Div(id="missing-notice", children=_missing_notice()),
         html.Div(className="card", children=[

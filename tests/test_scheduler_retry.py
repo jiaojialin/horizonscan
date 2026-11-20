@@ -1,4 +1,4 @@
-"""A scheduled topic profile whose last run failed tries again within hours, not a whole cadence later."""
+"""A scheduled topic whose last run failed tries again within hours, not a whole cadence later."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone

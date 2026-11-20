@@ -100,7 +100,7 @@ def data_dir() -> Path:
 
 
 def profiles_dir() -> Path:
-    """Topic profiles, one YAML file each. Outside the project folder; see locations.py."""
+    """Topics, one YAML file each. Outside the project folder; see locations.py."""
     from .locations import default_profiles_dir
 
     _ensure_migrated()

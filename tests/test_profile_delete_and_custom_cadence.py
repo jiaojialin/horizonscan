@@ -1,4 +1,4 @@
-"""Deleting a topic profile, and a custom every-N-days cadence."""
+"""Deleting a topic, and a custom every-N-days cadence."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -104,7 +104,7 @@ def test_delete_removes_the_profile_and_only_its_history(keys):
         assert st.find(cls, profile_id=p.id) == []
     assert st.find(Claim, digest_id=digest.digest_id) == []
     assert st.get(KV, f"checkpoint:{run.run_id}") is None and st.get(KV, f"dryrun:{p.id}") is None
-    # The other topic profile is untouched.
+    # The other topic is untouched.
     assert profile_path(keep.id).exists() and plan_status(load_profile(keep.id)) == "approved"
     assert len(st.find(Run, profile_id=keep.id)) == 1 and len(st.find(Digest, profile_id=keep.id)) == 1
     assert st.get(KV, f"dryrun:{keep.id}") is not None
@@ -117,7 +117,7 @@ def test_delete_waits_for_a_running_run(keys):
     st = get_storage()
     p = make_profile()
     st.put(Run(profile_id=p.id, status="running"))
-    with pytest.raises(ValueError, match="run of this topic profile is going"):
+    with pytest.raises(ValueError, match="run of this topic is going"):
         delete_profile(p.id)
     assert profile_path(p.id).exists()
     with pytest.raises(FileNotFoundError):
@@ -138,9 +138,9 @@ def test_delete_in_the_page_asks_first_then_clears_the_pick(keys):
     assert "0 runs" in str(page.delete_question(empty)) and "0 summaries" in str(page.delete_question(empty))
     st.put(Run(profile_id=empty.id, status="running"))
     assert "wait for it to finish" in str(page.delete_question(empty))
-    assert page.delete_confirmed(None, p.id, 0) == (page.no_update,) * 6  # the button drawn, not pressed
-    style, msg, table, options, picked, tick = page.delete_confirmed(1, p.id, 0)
+    assert page.delete_confirmed(None, p.id, 0) == (page.no_update,) * 5  # the button drawn, not pressed
+    style, msg, table, picked, tick = page.delete_confirmed(1, p.id, 0)
     assert style == {"display": "none"} and "with 1 run and 1 summary" in str(msg) and picked is None and tick == 1
-    assert p.id not in str(options) and p.id not in str(table)
+    assert p.id not in str(table)
     style, msg, *rest = page.delete_confirmed(1, p.id, 1)  # a second press, already gone
-    assert "already deleted" in str(msg) and rest[2] is None and p.id not in str(rest[1])
+    assert "already deleted" in str(msg) and rest[1] is None and p.id not in str(rest[0])
