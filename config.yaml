@@ -113,6 +113,10 @@ http:
   retry_after_max_seconds: 120     # a server's Retry-After is honoured up to this
   ip_family: auto                  # auto: IPv4 first when IPv6 does not connect (a broken IPv6 route costs ~1 min per connection); ipv4: always; any: system order
 
+arxiv:
+  interval_seconds: 3.0            # arXiv's API terms: at most one request every 3 seconds, across all runs
+  backoff_base_seconds: 5.0        # its 429s last longer than most: retries wait about 5, 10, 20, 40 s
+
 semantic_scholar:
   interval_with_key_seconds: 1.1   # the key's dedicated limit is 1 request per second
   interval_without_key_seconds: 3.0  # the shared unauthenticated pool returns 429 often

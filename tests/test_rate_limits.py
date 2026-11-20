@@ -124,3 +124,33 @@ def test_semantic_scholar_request_cap_and_partial_results(fake_net, cfg, monkeyp
     ctx = HarvestContext(profile=p, plan=approve(p), window_start=s, window_end=e, run_id="r")
     items = SemanticScholarClient().harvest(ctx)
     assert [i.item_id for i in items] == ["s2:p1"] and fake_net["calls"] == 1
+
+
+def test_arxiv_requests_are_paced_and_its_retries_wait_longer(fake_net, cfg, monkeypatch):
+    """arXiv allows one request every 3 s; every attempt (retries too) waits for that spacing, shared across runs,
+    and 429s back off from 5 s instead of 2 s."""
+    from horizonscan.ingestion.sources import ArxivClient
+
+    acquired = []
+    monkeypatch.setattr(RateLimiter, "acquire", lambda self: acquired.append((self.stamp.name, self.interval)) or 0.0)
+    feed = b"<?xml version='1.0'?><feed xmlns='http://www.w3.org/2005/Atom'></feed>"
+    ok = Resp(200)
+    ok.content = feed
+    fake_net["responses"] = [Resp(429), Resp(429), ok]
+    assert ArxivClient().search("all:agents", 10) == []
+    assert fake_net["calls"] == 3
+    assert acquired == [("arxiv.last", 3.0)] * 3  # each attempt waits its turn
+    first, second = fake_net["sleeps"]
+    assert 2.5 <= first <= 5.0 and 5.0 <= second <= 10.0  # backoff base 5 s: about 5, then 10
+
+
+def test_arxiv_title_lookups_share_the_same_pacing(fake_net, cfg, monkeypatch):
+    from horizonscan.ingestion.sources import ArxivClient
+
+    acquired = []
+    monkeypatch.setattr(RateLimiter, "acquire", lambda self: acquired.append(self.stamp.name) or 0.0)
+    ok = Resp(200)
+    ok.content = b"<?xml version='1.0'?><feed xmlns='http://www.w3.org/2005/Atom'></feed>"
+    fake_net["responses"] = [ok]
+    assert ArxivClient().search_title("Shared memory for agents") is None
+    assert acquired == ["arxiv.last"]

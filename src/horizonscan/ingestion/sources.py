@@ -191,6 +191,15 @@ class SourceClient:
 class ArxivClient(SourceClient):
     name = "arxiv"
     API = "https://export.arxiv.org/api/query"
+    _limiter: RateLimiter | None = None
+
+    @property
+    def limiter(self) -> RateLimiter:
+        """arXiv asks for at most one API request every 3 seconds. Searches and follow-up title lookups, in every
+        run and dry run (separate processes), share this spacing."""
+        if self._limiter is None:
+            self._limiter = RateLimiter("arxiv", float(_arxiv_cfg().get("interval_seconds", 3.0)))
+        return self._limiter
 
     def build_query(self, q: SourceQuery, profile: Profile) -> str:
         terms = " OR ".join(f'all:"{t}"' if " " in t else f"all:{t}" for t in q.terms[:8])
@@ -206,7 +215,7 @@ class ArxivClient(SourceClient):
         resp = get(self.API, params={
             "search_query": query, "sortBy": "submittedDate", "sortOrder": "descending",
             "start": 0, "max_results": max_results,
-        })
+        }, limiter=self.limiter, backoff=float(_arxiv_cfg().get("backoff_base_seconds", 5.0)))
         feed = feedparser.parse(resp.content)
         return list(feed.entries)
 
@@ -239,6 +248,10 @@ class ArxivClient(SourceClient):
             if item and _similar_title(item.title, title):
                 return item
         return None
+
+
+def _arxiv_cfg() -> dict:
+    return get_config().get("arxiv") or {}
 
 
 def _similar_title(a: str, b: str) -> bool:
