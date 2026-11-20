@@ -192,6 +192,7 @@ class ArxivClient(SourceClient):
     name = "arxiv"
     API = "https://export.arxiv.org/api/query"
     _limiter: RateLimiter | None = None
+    _breaker: CircuitBreaker | None = None
 
     @property
     def limiter(self) -> RateLimiter:
@@ -216,11 +217,30 @@ class ArxivClient(SourceClient):
             query += f' ANDNOT all:"{x}"'
         return query
 
+    @property
+    def breaker(self) -> CircuitBreaker:
+        """After breaker_failures failed searches in a row (429s or no answer, after retries), arXiv is left alone
+        for breaker_cooldown_minutes, by every run and dry run, so a block on this IP can expire."""
+        if self._breaker is None:
+            cfg = _arxiv_cfg()
+            self._breaker = CircuitBreaker("arxiv", int(cfg.get("breaker_failures", 2)),
+                                           float(cfg.get("breaker_cooldown_minutes", 30)) * 60)
+        return self._breaker
+
     def search(self, query: str, max_results: int) -> list[dict]:
-        resp = get(self.API, params={
-            "search_query": query, "sortBy": "submittedDate", "sortOrder": "descending",
-            "start": 0, "max_results": max_results,
-        }, limiter=self.limiter, backoff=float(_arxiv_cfg().get("backoff_base_seconds", 5.0)))
+        cfg = _arxiv_cfg()
+        self.breaker.check()
+        try:
+            resp = get(self.API, params={
+                "search_query": query, "sortBy": "submittedDate", "sortOrder": "descending",
+                "start": 0, "max_results": max_results,
+            }, limiter=self.limiter, backoff=float(cfg.get("backoff_base_seconds", 5.0)),
+                retries=int(cfg.get("max_retries", 2)), timeout=float(cfg.get("timeout_seconds", 90)),
+                wait_after_timeout=float(cfg.get("wait_after_timeout_seconds", 60)))
+        except SourceError as exc:
+            self.breaker.failure(exc)
+            raise
+        self.breaker.success()
         feed = feedparser.parse(resp.content)
         return list(feed.entries)
 
