@@ -21,13 +21,34 @@ from .storage import Storage, get_storage
 log = logging.getLogger("horizonscan.scheduler")
 
 
+def retry_delay(failures: int, interval: timedelta) -> timedelta:
+    """How long after the latest of `failures` failed runs in a row to try again: failed_retry_hours, doubling with
+    each failure, never longer than the cadence."""
+    hours = float(get_config().run.get("failed_retry_hours", 1))
+    return min(timedelta(hours=hours) * 2 ** max(failures - 1, 0), interval)
+
+
 def next_due(profile: Profile, storage: Storage) -> datetime | None:
-    """When the profile is next due. None means it has never run, so it is due now."""
-    runs = [r for r in storage.find(Run, profile_id=profile.id) if r.mode == "full" and r.status != "queued"]
+    """When the profile is next due. None means it has never run, so it is due now.
+
+    After a run that succeeded, one cadence after it started. After a failed run, sooner (retry_delay), so a
+    failure caused by a network blip or a quota that has since reset does not cost a whole cadence. The window
+    of the retry still starts where the last successful run's window ended, so nothing is skipped.
+    """
+    runs = sorted((r for r in storage.find(Run, profile_id=profile.id) if r.mode == "full" and r.status != "queued"),
+                  key=lambda r: r.started_at)
     if not runs:
         return None
-    last = max(r.started_at for r in runs)
-    return last + timedelta(days=profile.interval_days)
+    interval = timedelta(days=profile.interval_days)
+    last = runs[-1]
+    if last.status != "failed":
+        return last.started_at + interval
+    failures = 0
+    for r in reversed(runs):
+        if r.status != "failed":
+            break
+        failures += 1
+    return (last.ended_at or last.started_at) + retry_delay(failures, interval)
 
 
 def due_profiles(storage: Storage | None = None, now: datetime | None = None) -> list[Profile]:
