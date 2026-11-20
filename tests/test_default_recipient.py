@@ -123,3 +123,50 @@ def test_state_notify_overrides_a_model_that_ignores_it():
     assert yaml.safe_load(fixed)["notify"] == "pick@example.com" and notes
     same, none = pa.enforce_rules("id: x\nnotify: pick@example.com\n", state)
     assert none == []
+
+
+def test_with_notify_quotes_and_never_treats_the_address_as_a_regex():
+    from horizonscan.web.pages.profiles import with_notify
+
+    text = "id: a-topic\nnotify: old@example.com\nname: A\n"
+    odd = "a\\1b@example.com"  # a backslash would be a backreference in a re.sub replacement string
+    out = with_notify(text, odd)
+    assert yaml.safe_load(out)["notify"] == odd and yaml.safe_load(out)["name"] == "A"
+    quoted = with_notify(text, "*star@example.com")  # a leading YAML indicator needs quotes
+    assert yaml.safe_load(quoted)["notify"] == "*star@example.com"
+    folded = "id: a-topic\nnotify:\n  old@example.com\nname: A\n"  # a value on the next line goes too
+    out = with_notify(folded, "new@example.com")
+    assert yaml.safe_load(out) == {"id": "a-topic", "notify": "new@example.com", "name": "A"}
+
+
+def test_a_bad_address_in_the_pick_is_said_at_once():
+    from horizonscan.web.pages.profiles import notify_draft_update
+
+    text = "id: a-topic\nnotify: old@example.com\n"
+    draft, note = notify_draft_update("other", "nope@", text)
+    assert draft is no_update and "does not look like an email address" in str(note)
+    draft, note = notify_draft_update("other", "new@example.com", text)
+    assert "new@example.com" in draft and "Not saved yet" in str(note)
+    assert notify_draft_update("other", "", text) == (no_update, no_update)  # empty: the assistant will ask
+
+
+def test_the_pick_follows_settings_changed_after_the_page_opened():
+    from horizonscan.web.pages.profiles import notify_pick_children, stale_pick
+
+    def parts(children):
+        radio, box = children[1].children
+        return radio, box
+
+    # No default when the page opened, one saved since: a fresh pick offers it, visibly.
+    radio, box = parts(notify_pick_children("me@example.com"))
+    assert radio.value == "default" and radio.style == {} and box.disabled is True
+    assert [o["value"] for o in radio.options] == ["default", "other"]
+    # Asked for "default" but there is none: the box is open and the choice is not hidden on "default".
+    radio, box = parts(notify_pick_children(None, "default"))
+    assert radio.value == "other" and box.disabled is False and [o["value"] for o in radio.options] == ["other"]
+    # Default removed after the page opened: Send redraws the pick with the box open, keeping what was typed.
+    radio, box = parts(stale_pick("default", "typed@example.com"))
+    assert radio.value == "other" and box.disabled is False and box.value == "typed@example.com"
+    set_default_recipient("me@example.com")
+    assert stale_pick("default", "") is no_update
+    assert stale_pick("other", "x@example.com") is no_update
