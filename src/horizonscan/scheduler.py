@@ -24,8 +24,13 @@ log = logging.getLogger("horizonscan.scheduler")
 def retry_delay(failures: int, interval: timedelta) -> timedelta:
     """How long after the latest of `failures` failed runs in a row to try again: failed_retry_hours, doubling with
     each failure, never longer than the cadence."""
-    hours = float(get_config().run.get("failed_retry_hours", 1))
-    return min(timedelta(hours=hours) * 2 ** max(failures - 1, 0), interval)
+    first = timedelta(hours=float(get_config().run.get("failed_retry_hours", 1)))
+    delay = first
+    for _ in range(max(failures - 1, 0)):  # doubling step by step stops at the cadence, so it cannot overflow
+        if delay >= interval:
+            break
+        delay *= 2
+    return min(delay, interval)
 
 
 def next_due(profile: Profile, storage: Storage) -> datetime | None:

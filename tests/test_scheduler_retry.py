@@ -21,6 +21,7 @@ def test_retry_delay_doubles_and_stops_at_the_cadence(keys):
     week = timedelta(days=7)
     assert [retry_delay(n, week) for n in (1, 2, 3, 4)] == [timedelta(hours=h) for h in (1, 2, 4, 8)]
     assert retry_delay(20, week) == week
+    assert retry_delay(10_000, week) == week  # many failures in a row: no timedelta overflow
     assert retry_delay(3, timedelta(days=1)) == timedelta(hours=4) and retry_delay(9, timedelta(days=1)) == timedelta(days=1)
 
 
