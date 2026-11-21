@@ -32,7 +32,7 @@ from .ingestion.http import SourceError
 from .ingestion.sources import SourceClient
 from .ingestion.worker import Worker
 from .llm import LLM
-from .observability.alerts import FAULT_TEST
+from .observability.alerts import FAULT_TEST, fault_test_logging
 from .pipeline import Pipeline
 from .retrieval.search_plan import decide, make_plan
 from .retrieval.store import VectorStore
@@ -249,17 +249,18 @@ def _branch_summary(content: dict[str, Any]) -> str:
 
 
 def fault_tests(topics: list[Profile], off_topic: Profile, manifest: dict[str, Any], rec: Recording) -> list[dict]:
-    """The five fault tests. Alerts they raise are logged as expected, so they don't read as real problems."""
+    """The five fault tests. Their log lines are marked, so planted errors don't read as real problems."""
     token = FAULT_TEST.set(None)
     try:
-        return _fault_tests(topics, off_topic, manifest, rec)
+        with fault_test_logging():
+            return _fault_tests(topics, off_topic, manifest, rec)
     finally:
         FAULT_TEST.reset(token)
 
 
 def _begin_fault(name: str) -> None:
     FAULT_TEST.set(name)
-    log.info("[fault test %s] starting; errors and alerts it logs are planted on purpose", name)
+    log.info("starting; the errors and alerts it logs are planted on purpose")  # prefixed with the test name
 
 
 def _fault_tests(topics: list[Profile], off_topic: Profile, manifest: dict[str, Any], rec: Recording) -> list[dict]:
