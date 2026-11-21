@@ -408,7 +408,8 @@ def history_view(open_: dict | None = None):
             continue
         secs = int((r.ended_at - r.started_at).total_seconds()) if r.ended_at else 0
         al = alerts.get(r.run_id, [])
-        rows.append(html.Tr(className="run-open" if r.run_id in open_ else None, children=[
+        # Keys keep each row's identity when a panel opens above it, so an open report there is not reloaded.
+        rows.append(html.Tr(key=r.run_id, className="run-open" if r.run_id in open_ else None, children=[
             html.Td(f"{r.started_at:%Y-%m-%d %H:%M}"), html.Td(r.profile_id), html.Td(r.mode),
             html.Td(r.status.replace("_", " "), className=f"status-{r.status}"),
             html.Td(f"{r.llm_calls}"), html.Td(f"{r.tokens:,}"), html.Td(f"{secs // 60}m {secs % 60}s"),
@@ -419,7 +420,7 @@ def history_view(open_: dict | None = None):
             html.Td(_open_link(r, "viz", "visualize", open_)),
         ]))
         if open_.get(r.run_id) in PANEL_TITLE:
-            rows.append(html.Tr(className="run-panel-row", children=html.Td(
+            rows.append(html.Tr(key=f"{r.run_id}-panel", className="run-panel-row", children=html.Td(
                 _row_panel(r, open_[r.run_id], st), colSpan=len(HISTORY_COLS))))
     return html.Table(className="t", children=[
         html.Thead(html.Tr([html.Th(x) for x in HISTORY_COLS])),
@@ -531,23 +532,32 @@ def register(app):
         return live_view(), history, key, poll_ms(_busy())
 
     @app.callback(Output("runs-open", "data"), Output("runs-history", "children", allow_duplicate=True),
+                  Output("runs-history-key", "data", allow_duplicate=True),
                   Input({"type": "run-open", "run": ALL, "what": ALL}, "n_clicks"),
                   Input({"type": "run-close", "run": ALL}, "n_clicks"), State("runs-open", "data"),
                   prevent_initial_call=True)
     def open_panel(_opens, _closes, open_):
         out = toggle_open(open_, ctx.triggered_id, ctx.triggered[0]["value"] if ctx.triggered else None)
         if out is None:
-            return no_update, no_update
-        return out, history_view(out)
+            return no_update, no_update, no_update
+        # The key is read before the table: if a run changes in between, the next poll redraws once more
+        # rather than leaving a stale table that matches a newer key.
+        key = history_key()
+        return out, history_view(out), key
 
     @app.callback(Output("runs-msg", "children"), Output("runs-live", "children", allow_duplicate=True),
                   Output("runs-history", "children", allow_duplicate=True),
                   Output("runs-poll", "interval", allow_duplicate=True),
+                  Output("runs-history-key", "data", allow_duplicate=True),
                   Input({"type": "resume-run", "run": ALL, "at": ALL}, "n_clicks"), State("runs-open", "data"),
                   prevent_initial_call=True)
     def resume(_clicks, open_):
-        out = resume_clicked(ctx.triggered_id, ctx.triggered[0]["value"] if ctx.triggered else None, open_)
-        return (*out, no_update if out[0] is no_update else poll_ms(_busy()))  # a resumed run: refresh fast again
+        msg, live, history, key = resume_clicked(ctx.triggered_id, ctx.triggered[0]["value"] if ctx.triggered else None,
+                                                 open_)
+        if msg is no_update:
+            return no_update, no_update, no_update, no_update, no_update
+        # A resumed run: refresh fast again, and record the table just drawn so the next poll does not redraw it.
+        return msg, live, history, poll_ms(_busy()), key
 
     @app.callback(Output("runs-charts", "children"), Input("runs-poll", "n_intervals"), State("runs-poll", "interval"),
                   prevent_initial_call=True)
@@ -558,14 +568,19 @@ def register(app):
 
 
 def resume_clicked(trig, clicks, open_: dict | None = None):
-    """Resume the clicked failed run. Buttons re-drawn by the poll fire with no clicks; those are ignored."""
+    """Resume the clicked failed run. Buttons re-drawn by the poll fire with no clicks; those are ignored.
+
+    Returns (message, live view, Past runs table, its history key). The key is read before the table, so a run
+    that changes in between makes the next poll redraw once more instead of leaving the table stale.
+    """
     from ...runner import CannotResume, resume_run
 
     if not clicks or not isinstance(trig, dict):
-        return no_update, no_update, no_update
+        return no_update, no_update, no_update, no_update
     try:
         run = resume_run(trig["run"])
     except CannotResume as exc:
-        return html.P(str(exc), className="warn"), no_update, no_update
+        return html.P(str(exc), className="warn"), no_update, no_update, no_update
+    key = history_key()
     return (html.P(f"Resuming {trig['run']} as run {run.run_id}. Sources it already searched are not searched "
-                   "again.", className="ok"), live_view(), history_view(open_))
+                   "again.", className="ok"), live_view(), history_view(open_), key)
