@@ -32,6 +32,7 @@ from .ingestion.http import SourceError
 from .ingestion.sources import SourceClient
 from .ingestion.worker import Worker
 from .llm import LLM
+from .observability.alerts import FAULT_TEST
 from .pipeline import Pipeline
 from .retrieval.search_plan import decide, make_plan
 from .retrieval.store import VectorStore
@@ -248,12 +249,27 @@ def _branch_summary(content: dict[str, Any]) -> str:
 
 
 def fault_tests(topics: list[Profile], off_topic: Profile, manifest: dict[str, Any], rec: Recording) -> list[dict]:
+    """The five fault tests. Alerts they raise are logged as expected, so they don't read as real problems."""
+    token = FAULT_TEST.set(None)
+    try:
+        return _fault_tests(topics, off_topic, manifest, rec)
+    finally:
+        FAULT_TEST.reset(token)
+
+
+def _begin_fault(name: str) -> None:
+    FAULT_TEST.set(name)
+    log.info("[fault test %s] starting; errors and alerts it logs are planted on purpose", name)
+
+
+def _fault_tests(topics: list[Profile], off_topic: Profile, manifest: dict[str, Any], rec: Recording) -> list[dict]:
     results = []
     by_id = {t.id: t for t in topics}
     main = by_id.get("multi-agent-memory") or topics[0]
     window = _window(manifest)
 
     # 1. Source failure: the GitHub client returns an error.
+    _begin_fault("source_failure")
     snap = Storage(paths()["snapshot"] / "horizonscan.sqlite")
     items = snap.find(Item, item_id=manifest["topics"][main.id]["item_ids"])
     clients = {}
@@ -278,6 +294,7 @@ def fault_tests(topics: list[Profile], off_topic: Profile, manifest: dict[str, A
                                 f"alerts={sorted(set(alerts))}", "passed": ok})
 
     # 2. Off-topic: no chunk matches; the gate fails after 3 rephrases and the run is flagged.
+    _begin_fault("off_topic")
     storage, store, _ = workspace("fault-off_topic")
     decide(make_plan(off_topic, storage=storage, use_llm=False).plan_id, True, storage)
     run0 = Run(profile_id=off_topic.id, window_start=window[0], window_end=window[1])
@@ -294,6 +311,7 @@ def fault_tests(topics: list[Profile], off_topic: Profile, manifest: dict[str, A
                     "passed": bool(flagged) and run.status == "held_for_review"})
 
     # 3. Planted instruction: a README chunk written as instructions is held back.
+    _begin_fault("planted_instruction")
     storage, store, _ = empty_workspace("fault-planted_instruction")
     planted = Item(item_id="github:planted/agent-memory", source="github", source_type="repo",
                    url="https://github.com/planted/agent-memory", title="planted/agent-memory",
@@ -315,6 +333,7 @@ def fault_tests(topics: list[Profile], off_topic: Profile, manifest: dict[str, A
                     "passed": bool(res.held_back) and bool(held_cases) and not in_store})
 
     # 4. Planted wrong number: a draft claim with a number that is not in the cited chunk is dropped.
+    _begin_fault("planted_wrong_number")
     chunk = next((c for c in snap.find(Chunk, item_id=manifest["topics"][main.id]["item_ids"][:50])
                   if not c.held_back), None)
     if chunk is None:
@@ -332,6 +351,7 @@ def fault_tests(topics: list[Profile], off_topic: Profile, manifest: dict[str, A
                         "passed": claim.check_result == "dropped"})
 
     # 5. Budget hit: the call budget is set low; the controller returns the best branch so far.
+    _begin_fault("budget_hit")
     cfg = get_config()
     saved = cfg["tot"]["llm_call_budget"]
     # 6 calls are always exceeded: depth 1 alone uses 4 (one outline call and three Critic calls).
