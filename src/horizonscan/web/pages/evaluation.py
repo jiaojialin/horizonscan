@@ -170,6 +170,13 @@ def layout(_search: str = ""):
     ])
 
 
+def _recompute_msg() -> str:
+    msg = "Results recomputed with the current labels."
+    if not (_paths()["snapshot"] / "horizonscan.sqlite").exists():
+        msg += " The snapshot (eval/snapshot/horizonscan.sqlite) is missing, so the cited texts were not refreshed."
+    return msg
+
+
 def register(app):
     @app.callback(Output("ev-msg", "children"), Output("ev-summary", "children"),
                   Output("ev-poll", "interval", allow_duplicate=True),
@@ -181,7 +188,7 @@ def register(app):
 
             try:
                 recompute_summary()
-                return "Results recomputed with the current labels.", _summary(), no_update
+                return _recompute_msg(), _summary(), no_update
             except FileNotFoundError:
                 return "No results to recompute yet.", no_update, no_update
         return _start(replay=ctx.triggered_id == "ev-replay"), no_update, _poll_ms()  # started: refresh fast

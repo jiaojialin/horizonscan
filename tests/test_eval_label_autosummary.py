@@ -60,3 +60,10 @@ def test_no_results_or_a_running_evaluation_leaves_the_results_alone(res, monkey
     (res["results"] / "results.json").write_text(json.dumps(_results(_claims(1))), encoding="utf-8")
     monkeypatch.setattr(page, "_running", lambda: True)
     assert page._summary_after_label() is page.no_update
+
+
+def test_recompute_says_when_the_snapshot_is_missing(res):
+    assert "missing" in page._recompute_msg()
+    res["snapshot"].mkdir()
+    (res["snapshot"] / "horizonscan.sqlite").write_bytes(b"")
+    assert page._recompute_msg() == "Results recomputed with the current labels."
