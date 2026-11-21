@@ -352,3 +352,16 @@ html body .seg-radio input { position: absolute; opacity: 0; pointer-events: non
 .notify-pick .row { align-items: center; gap: 10px; }
 .notify-pick input[type="email"] { max-width: 340px; }
 .notify-pick input:disabled { opacity: .5; }
+
+/* Runs page: report and visualize open under a past run's row */
+.linkbtn { background: none; border: none; padding: 0; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.linkbtn:hover, .linkbtn.active { text-decoration-thickness: 2px; }
+.linkbtn.active { font-weight: 600; }
+table.t tr.run-open td { background: var(--accent-soft); }
+table.t tr.run-panel-row > td { padding: 0 0 14px; }
+.run-panel { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; background: var(--panel); }
+.run-panel-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.run-panel-head .grow { flex: 1; min-width: 0; }
+.icon-close { background: none; border: 1px solid var(--line); border-radius: 6px; width: 28px; height: 28px; line-height: 1; color: var(--muted); cursor: pointer; font-size: 14px; }
+.icon-close:hover { color: inherit; border-color: var(--muted); }
+.run-report-frame { width: 100%; height: 75vh; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
