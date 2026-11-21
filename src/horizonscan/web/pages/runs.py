@@ -358,18 +358,45 @@ def _run_card(r: Run, title: str | None = None):
 
 
 def live_view():
-    runs = _runs()
-    active = [r for r in runs if r.status in ("queued", "running")]
+    """Only runs in progress. A finished run's diagram opens from its row in Past runs (visualize)."""
+    active = [r for r in _runs() if r.status in ("queued", "running")]
     if active:
         return [_run_card(r) for r in active]
-    done = [r for r in runs if r.mode == "full"]
-    if not done:
-        return html.P("No run is running. Start one with Run now on the Topics page.", className="muted")
-    return [html.P("No run is running now. The last run:", className="muted"),
-            _run_card(done[0], f"Finished {done[0].ended_at or done[0].started_at:%Y-%m-%d %H:%M}")]
+    return html.P("No run is running. Start one with Run now on the Topics page; to see how a finished run went, "
+                  "click visualize on its row in Past runs.", className="muted")
 
 
-def history_view():
+PANEL_TITLE = {"report": "Report", "viz": "Visualization"}
+
+
+def _row_panel(r: Run, what: str, st):
+    """What opens under a past run's row: its report, or the same stage diagram and Tree-of-Thought as a live run."""
+    if what == "report":
+        body = html.Iframe(src=f"/report/{r.run_id}", className="run-report-frame", title=f"Report of {r.run_id}")
+    else:
+        body = html.Div([flow_view(r, st), tot_view(r, st)])
+    return html.Div(className="run-panel", children=[
+        html.Div(className="run-panel-head", children=[
+            html.B(f"{PANEL_TITLE[what]} · {r.profile_id}"), html.Span(r.run_id, className="muted"),
+            html.Span(className="grow"),
+            html.Button("✕", id={"type": "run-close", "run": r.run_id}, className="icon-close",
+                        title="Close", **{"aria-label": "Close"})]),
+        body])
+
+
+def _open_link(r: Run, what: str, label: str, open_: dict):
+    shown = open_.get(r.run_id) == what
+    return html.Button(label, id={"type": "run-open", "run": r.run_id, "what": what},
+                       className="linkbtn" + (" active" if shown else ""),
+                       title=f"{'Hide' if shown else 'Show'} the {PANEL_TITLE[what].lower()} below this row")
+
+
+HISTORY_COLS = ["Started", "Topic", "Mode", "Status", "LLM calls", "Tokens", "Time", "Alerts", "", "Visualize"]
+
+
+def history_view(open_: dict | None = None):
+    """Finished runs. open_ maps a run ID to the panel open under its row: "report" or "viz"."""
+    open_ = open_ or {}
     st = get_storage()
     alerts = defaultdict(list)
     for a in st.all(Alert):
@@ -381,19 +408,44 @@ def history_view():
             continue
         secs = int((r.ended_at - r.started_at).total_seconds()) if r.ended_at else 0
         al = alerts.get(r.run_id, [])
-        rows.append(html.Tr([
+        rows.append(html.Tr(className="run-open" if r.run_id in open_ else None, children=[
             html.Td(f"{r.started_at:%Y-%m-%d %H:%M}"), html.Td(r.profile_id), html.Td(r.mode),
             html.Td(r.status.replace("_", " "), className=f"status-{r.status}"),
             html.Td(f"{r.llm_calls}"), html.Td(f"{r.tokens:,}"), html.Td(f"{secs // 60}m {secs % 60}s"),
             html.Td([html.Div(f"{a.kind}: {a.message[:120]}", className="muted") for a in al[:3]]
                     + ([html.Div(resume_note(r))] if r.resumed_from else [])),
-            html.Td(html.Div(className="row", children=[html.A("report", href=f"/report/{r.run_id}", target="_blank"),
+            html.Td(html.Div(className="row", children=[_open_link(r, "report", "report", open_),
                                                         resume_control(r, st)])),
+            html.Td(_open_link(r, "viz", "visualize", open_)),
         ]))
+        if open_.get(r.run_id) in PANEL_TITLE:
+            rows.append(html.Tr(className="run-panel-row", children=html.Td(
+                _row_panel(r, open_[r.run_id], st), colSpan=len(HISTORY_COLS))))
     return html.Table(className="t", children=[
-        html.Thead(html.Tr([html.Th(x) for x in ["Started", "Topic", "Mode", "Status", "LLM calls", "Tokens", "Time",
-                                                 "Alerts", ""]])),
-        html.Tbody(rows or [html.Tr(html.Td("No finished runs yet.", colSpan=9, className="muted"))])])
+        html.Thead(html.Tr([html.Th(x) for x in HISTORY_COLS])),
+        html.Tbody(rows or [html.Tr(html.Td("No finished runs yet.", colSpan=len(HISTORY_COLS), className="muted"))])])
+
+
+def history_key() -> str:
+    """Changes whenever the Past runs table would: a run added, ended, resumed, or a new alert."""
+    runs = [(r.run_id, r.status, r.resumed_from) for r in _runs()]
+    return repr((runs, len(get_storage().all(Alert))))
+
+
+def toggle_open(open_: dict | None, trig, clicks) -> dict | None:
+    """A report or visualize link opens its panel under the row, or closes it when that panel is open; ✕ closes.
+
+    Links re-drawn by a refresh fire with no clicks; those return None (nothing changes).
+    """
+    if not clicks or not isinstance(trig, dict):
+        return None
+    out = dict(open_ or {})
+    run = trig.get("run")
+    if trig.get("type") == "run-close" or out.get(run) == trig.get("what"):
+        out.pop(run, None)
+    else:
+        out[run] = trig.get("what")
+    return out
 
 
 def _fig(title: str, x, ys: dict[str, list], kind: str = "bar"):
@@ -456,7 +508,8 @@ def layout(_search: str = ""):
                "seconds; you can close it and come back.", className="lede"),
         html.H2("Running now"), html.Div(id="runs-msg"), html.Div(id="runs-live", children=live_view()),
         html.H2("Metrics"), html.Div(id="runs-charts", children=charts_view()),
-        html.H2("Past runs"), html.Div(className="card", id="runs-history", children=history_view()),
+        html.H2("Past runs"), dcc.Store(id="runs-open", data={}), dcc.Store(id="runs-history-key", data=history_key()),
+        html.Div(className="card", id="runs-history", children=history_view()),
     ])
 
 
@@ -467,17 +520,33 @@ def register(app):
                             Input("runs-tick", "n_intervals"), State("runs-fast-ms", "data"),
                             State("runs-poll", "n_intervals"), prevent_initial_call=True)
 
-    @app.callback(Output("runs-live", "children"), Output("runs-history", "children"), Output("runs-poll", "interval"),
-                  Input("runs-poll", "n_intervals"), prevent_initial_call=True)
-    def poll(_n):
-        return live_view(), history_view(), poll_ms(_busy())
+    @app.callback(Output("runs-live", "children"), Output("runs-history", "children"),
+                  Output("runs-history-key", "data"), Output("runs-poll", "interval"),
+                  Input("runs-poll", "n_intervals"), State("runs-history-key", "data"), State("runs-open", "data"),
+                  prevent_initial_call=True)
+    def poll(_n, seen, open_):
+        # The table is redrawn only when it changed, so an open report is not reloaded on every refresh.
+        key = history_key()
+        history = history_view(open_) if key != seen else no_update
+        return live_view(), history, key, poll_ms(_busy())
+
+    @app.callback(Output("runs-open", "data"), Output("runs-history", "children", allow_duplicate=True),
+                  Input({"type": "run-open", "run": ALL, "what": ALL}, "n_clicks"),
+                  Input({"type": "run-close", "run": ALL}, "n_clicks"), State("runs-open", "data"),
+                  prevent_initial_call=True)
+    def open_panel(_opens, _closes, open_):
+        out = toggle_open(open_, ctx.triggered_id, ctx.triggered[0]["value"] if ctx.triggered else None)
+        if out is None:
+            return no_update, no_update
+        return out, history_view(out)
 
     @app.callback(Output("runs-msg", "children"), Output("runs-live", "children", allow_duplicate=True),
                   Output("runs-history", "children", allow_duplicate=True),
                   Output("runs-poll", "interval", allow_duplicate=True),
-                  Input({"type": "resume-run", "run": ALL, "at": ALL}, "n_clicks"), prevent_initial_call=True)
-    def resume(_clicks):
-        out = resume_clicked(ctx.triggered_id, ctx.triggered[0]["value"] if ctx.triggered else None)
+                  Input({"type": "resume-run", "run": ALL, "at": ALL}, "n_clicks"), State("runs-open", "data"),
+                  prevent_initial_call=True)
+    def resume(_clicks, open_):
+        out = resume_clicked(ctx.triggered_id, ctx.triggered[0]["value"] if ctx.triggered else None, open_)
         return (*out, no_update if out[0] is no_update else poll_ms(_busy()))  # a resumed run: refresh fast again
 
     @app.callback(Output("runs-charts", "children"), Input("runs-poll", "n_intervals"), State("runs-poll", "interval"),
@@ -488,7 +557,7 @@ def register(app):
         return charts_view() if n and (idle or n % 5 == 0) else no_update
 
 
-def resume_clicked(trig, clicks):
+def resume_clicked(trig, clicks, open_: dict | None = None):
     """Resume the clicked failed run. Buttons re-drawn by the poll fire with no clicks; those are ignored."""
     from ...runner import CannotResume, resume_run
 
@@ -499,4 +568,4 @@ def resume_clicked(trig, clicks):
     except CannotResume as exc:
         return html.P(str(exc), className="warn"), no_update, no_update
     return (html.P(f"Resuming {trig['run']} as run {run.run_id}. Sources it already searched are not searched "
-                   "again.", className="ok"), live_view(), history_view())
+                   "again.", className="ok"), live_view(), history_view(open_))
