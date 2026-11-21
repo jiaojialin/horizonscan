@@ -103,7 +103,11 @@ def test_evaluation_record_then_replay(isolated, cfg, keys, monkeypatch, tmp_pat
                       "planted_wrong_number": True, "budget_hit": True}, out["faults"]
     summary = (tmp_path / "results" / "summary.md").read_text()
     assert "Fallback success: 100% (5/5)" in summary and "| C. Full HorizonScan |" in summary
-    assert (tmp_path / "results" / "claims_to_label.csv").exists()
+    import csv
+    with open(tmp_path / "results" / "claims_to_label.csv", newline="", encoding="utf-8") as fh:
+        to_label = list(csv.DictReader(fh))
+    assert to_label and all(r["cited"] for r in to_label)  # statements citing nothing are not queued
+    assert all(r["cited_text"].strip() for r in to_label if r["config"] == "A")  # A shows the item, or says none
     assert (tmp_path / "examples" / "C" / "multi-agent-memory.md").exists()
 
     # Replay: no backend at all, same results.

@@ -79,7 +79,9 @@ def _label_view():
     for r in claims[:5]:
         out.append(html.Div(className="bullet", children=[
             html.Div([html.Span(f"{r['config']} · {r['topic']}", className="chip"), html.B(r["claim"])]),
-            html.Details([html.Summary("Cited chunk"), html.Pre(r["cited_text"])]),
+            html.Details([html.Summary("Cited item" if r["config"] == "A" else "Cited chunk"),
+                          html.Div(f"Cites: {r['cited']}", className="muted"),
+                          html.Pre(r["cited_text"] or "(the cited text is not in the snapshot)")]),
             html.Div(className="row", children=[
                 html.Button("Supported", id={"type": "lab", "file": "claims", "id": r["claim_id"], "v": "supported"},
                             className="btn small"),

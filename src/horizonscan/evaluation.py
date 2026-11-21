@@ -218,8 +218,11 @@ def collect(config: str, profile: Profile, run: Run, storage: Storage, seconds: 
     chunk_text = {}
     for c in claims:
         for cid in c.chunk_ids[:1]:
-            ch = storage.get(Chunk, cid)
-            chunk_text[c.claim_id] = ch.text if ch else ""
+            if config == "A":  # A cites item IDs or URLs from memory; there are no chunks
+                chunk_text[c.claim_id] = cited_item_text(cid, items, urls)
+            else:
+                ch = storage.get(Chunk, cid)
+                chunk_text[c.claim_id] = ch.text if ch else ""
     branches = storage.find(Branch, run_id=run.run_id) if config == "C" else []
     return {
         "config": config, "topic": profile.id, "run_id": run.run_id, "status": run.status,
@@ -234,6 +237,31 @@ def collect(config: str, profile: Profile, run: Run, storage: Storage, seconds: 
                          "status": b.status, "summary": _branch_summary(b.content)} for b in branches
                         if b.total_score is not None],
     }
+
+
+def cited_item_text(cid: str, items: dict[str, Item], urls: dict[str, str]) -> str:
+    """What configuration A's citation points to: the snapshot item it names (same match as citation validity)."""
+    item = items.get(cid) or items.get(urls.get(cid.rstrip("/"), ""))
+    if item is None:
+        return (f"The cited ID {cid} matches no item in the snapshot, so nothing supports this claim "
+                "(the model may have invented it).")
+    return f"Cited item: {item.title}\n{item.url}\n\n{item.summary or '(no abstract in the snapshot)'}"
+
+
+def refresh_a_cited_text(rows: list[dict]) -> None:
+    """Fill in A's cited text from the snapshot for results written before A's citations were resolved."""
+    todo = [r for r in rows if r["config"] == "A" and r.get("cited") and not (r.get("cited_text") or "").strip()]
+    path = paths()["snapshot"] / "horizonscan.sqlite"
+    if not todo or not path.exists():
+        return
+    snap = Storage(path)
+    try:
+        items = {i.item_id: i for i in snap.all(Item)}
+        urls = {i.url.rstrip("/"): i.item_id for i in items.values()}
+        for r in todo:
+            r["cited_text"] = cited_item_text(r["cited"].split(";")[0], items, urls)[:1500]
+    finally:
+        snap.close()
 
 
 def _branch_summary(content: dict[str, Any]) -> str:
@@ -393,11 +421,13 @@ def write_label_files(rows: list[dict], branch_rows: list[dict]) -> None:
     res.mkdir(parents=True, exist_ok=True)
     claims_path, branches_path = res / "claims_to_label.csv", res / "branches_to_label.csv"
     old_claims, old_branches = read_labels(claims_path, "claim_id"), read_labels(branches_path, "node_id")
-    # About 10 claims per digest, as the plan's labelling budget.
+    # About 10 claims per digest, as the plan's labelling budget. Only claims that cite something: a statement
+    # with no citation has no source to check, so it is counted as uncited in the summary instead of labelled.
     by_run: dict[tuple, list] = {}
     for r in rows:
-        by_run.setdefault((r["config"], r["topic"]), []).append(r)
-    sample = [r for group in by_run.values() for r in group[:10]]
+        if r.get("cited"):
+            by_run.setdefault((r["config"], r["topic"]), []).append(r)
+    sample = [r for group in by_run.values() for i, r in enumerate(group) if i < 10 or old_claims.get(r["claim_id"])]
     with open(claims_path, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=["config", "topic", "claim_id", "claim", "cited", "cited_text", "label"])
         w.writeheader()
@@ -428,24 +458,31 @@ def summarise(results: dict[str, Any]) -> str:
         failed = sorted(set(t["failed_sources"]) | set(t.get("skipped_sources", [])))
         lines.append(f"| {tid} | {len(t['item_ids'])} | {t['chunks_added']} | {', '.join(failed) or 'none'} |")
     lines += ["", "## Configurations", "",
-              "| Configuration | Citation validity | Groundedness (hand label) | LLM calls / run | Tokens / run | "
-              "Time / run (s) | Escalation rate | Runs ended |",
-              "|---|---|---|---|---|---|---|---|"]
+              "| Configuration | Citation validity | Groundedness (hand label) | Uncited statements | LLM calls / run | "
+              "Tokens / run | Time / run (s) | Escalation rate | Runs ended |",
+              "|---|---|---|---|---|---|---|---|---|"]
     for cfg_key, (_, name) in CONFIGS.items():
         rs = [r for r in runs if r["config"] == cfg_key]
         if not rs:
             continue
         cit, val = sum(r["citations"] for r in rs), sum(r["valid_citations"] for r in rs)
-        labelled = [labels[c["claim_id"]] for r in rs for c in r["claim_rows"] if labels.get(c["claim_id"])]
+        cited = [c for r in rs for c in r["claim_rows"] if c.get("cited")]
+        uncited = sum(len(r["claim_rows"]) for r in rs) - len(cited)
+        labelled = [labels[c["claim_id"]] for c in cited if labels.get(c["claim_id"])]
         sup = sum(1 for x in labelled if x in ("supported", "yes", "1", "y"))
+        if labelled:
+            grounded = pct(sup, len(labelled))
+        else:
+            grounded = "pending labels" if cited else "n/a (0 cited claims)"
         avg = lambda k: sum(r[k] for r in rs) / len(rs)  # noqa: E731
         esc = pct(sum(r["escalated"] for r in rs), len(rs)) if cfg_key == "C" else "—"
         statuses = ", ".join(f"{s} {sum(r['status'] == s for r in rs)}" for s in sorted({r["status"] for r in rs}))
-        lines.append(f"| {cfg_key}. {name} | {pct(val, cit)} | {pct(sup, len(labelled)) if labelled else 'pending labels'} | "
+        lines.append(f"| {cfg_key}. {name} | {pct(val, cit)} | {grounded} | {uncited} | "
                      f"{avg('llm_calls'):.1f} | {avg('tokens'):,.0f} | {avg('seconds'):.0f} | {esc} | {statuses} |")
     lines += ["", "A against B shows what retrieval adds. B against C shows what Tree-of-Thought, the Critic and the "
               "guardrails add. Citation validity counts every cited ID; for A, an ID is valid when it matches an item "
-              "in the snapshot (by ID or URL).", ""]
+              "in the snapshot (by ID or URL). Groundedness is the share of hand-labelled cited claims that their "
+              "cited source supports; statements that cite nothing are not labelled and are counted as uncited.", ""]
     branches = [b for r in runs if r["config"] == "C" for b in r["branch_rows"]]
     lab = [(b["critic_total"], blabels[b["node_id"]]) for b in branches if blabels.get(b["node_id"])]
     lines += ["## Critic calibration (C only)", ""]
@@ -479,6 +516,10 @@ def summarise(results: dict[str, Any]) -> str:
 def recompute_summary() -> str:
     res = paths()["results"]
     results = json.loads((res / "results.json").read_text(encoding="utf-8"))
+    claim_rows = [c for r in results["runs"] for c in r["claim_rows"]]
+    refresh_a_cited_text(claim_rows)
+    write_label_files(claim_rows, [b for r in results["runs"] for b in r["branch_rows"]])
+    (res / "results.json").write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
     text = summarise(results)
     (res / "summary.md").write_text(text, encoding="utf-8")
     return text
