@@ -524,6 +524,17 @@ def summarise(results: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def refresh_summary() -> str | None:
+    """Rewrite summary.md from results.json and the current labels only (no label files). None without results."""
+    res = paths()["results"]
+    path = res / "results.json"
+    if not path.exists():
+        return None
+    text = summarise(json.loads(path.read_text(encoding="utf-8")))
+    (res / "summary.md").write_text(text, encoding="utf-8")
+    return text
+
+
 def recompute_summary() -> str:
     res = paths()["results"]
     results = json.loads((res / "results.json").read_text(encoding="utf-8"))
