@@ -141,7 +141,8 @@ foundation models, benchmarks and leaderboards, multi-agent LLM systems, cloud-h
 | B. RAG, single pass | filtered MMR + relevance gate | one LLM call over the same chunks | none |
 | C. Full HorizonScan | filtered MMR + relevance gate | ToT beam search with the Critic | output checks + review triggers |
 
-Metrics: citation validity (code check), groundedness (hand labels on about 10 claims per digest), cost and
+Metrics: citation validity (code check), groundedness (hand labels on about 10 cited claims per digest;
+statements that cite nothing are counted as uncited, not labelled), cost and
 latency (from traces), escalation rate and Critic calibration (C only). Five fault tests run on the full
 system: a failing source, an off-topic, a planted instruction, a planted wrong number, and a low call
 budget.
