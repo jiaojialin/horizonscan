@@ -75,7 +75,11 @@ def _rows(name: str, key: str) -> list[dict]:
 def _label_view():
     claims = [r for r in _rows("claims_to_label.csv", "claim_id") if not r.get("label")]
     branches = [r for r in _rows("branches_to_label.csv", "node_id") if not r.get("label")]
-    out = [html.P(f"{len(claims)} claims and {len(branches)} branches still need a label.", className="muted")]
+    shown = [x for x in ([f"{min(5, len(claims))} of {len(claims)} claims"] if claims else [])
+             + ([f"{min(3, len(branches))} of {len(branches)} branches"] if branches else [])]
+    out = [html.P(f"{len(claims)} claims and {len(branches)} branches still need a label."
+                  + (f" Showing the next {' and '.join(shown)}; each one you label is replaced by the next. The "
+                     "results below update as you go." if shown else ""), className="muted")]
     for r in claims[:5]:
         out.append(html.Div(className="bullet", children=[
             html.Div([html.Span(f"{r['config']} · {r['topic']}", className="chip"), html.B(r["claim"])]),
@@ -111,6 +115,18 @@ def _set_label(file: str, row_id: str, value: str) -> None:
             w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
             w.writeheader()
             w.writerows(rows)
+
+
+def _summary_after_label():
+    """The results with the new label counted (local files only, no API calls). Not while an evaluation runs."""
+    from ...evaluation import refresh_summary
+
+    if _running():
+        return no_update
+    try:
+        return _summary() if refresh_summary() is not None else no_update
+    except (OSError, ValueError, KeyError):  # a half-written or older results.json: the button still works
+        return no_update
 
 
 def layout(_search: str = ""):
@@ -155,12 +171,12 @@ def register(app):
     def poll(_n):
         return _log_tail(), (_summary() if not _running() else no_update), _poll_ms()
 
-    @app.callback(Output("ev-labels", "children"), Input({"type": "lab", "file": ALL, "id": ALL, "v": ALL}, "n_clicks"),
-                  prevent_initial_call=True)
+    @app.callback(Output("ev-labels", "children"), Output("ev-summary", "children", allow_duplicate=True),
+                  Input({"type": "lab", "file": ALL, "id": ALL, "v": ALL}, "n_clicks"), prevent_initial_call=True)
     def label(clicks):
         if not ctx.triggered_id or not any(c for c in clicks if c):
-            return no_update
+            return no_update, no_update
         t = ctx.triggered_id
         _set_label(t["file"], t["id"], t["v"])
-        return _label_view()
+        return _label_view(), _summary_after_label()
 
