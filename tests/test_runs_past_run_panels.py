@@ -83,3 +83,17 @@ def test_resume_and_open_record_the_table_they_drew():
     resume_out = next(k for k in outs if "runs-msg.children" in k)
     open_out = next(k for k in outs if k.startswith("..runs-open.data"))
     assert "runs-history-key.data" in resume_out and "runs-history-key.data" in open_out
+
+
+def test_history_key_is_read_before_the_table(monkeypatch):
+    """A run that changes while the table is drawn must leave the key older than the table, never newer."""
+    order = []
+    monkeypatch.setattr(page, "history_key", lambda: order.append("key") or "k")
+    monkeypatch.setattr(page, "history_view", lambda open_=None: order.append("view") or "table")
+    monkeypatch.setattr(page, "live_view", lambda: "live")
+
+    class R:
+        run_id = "new"
+    monkeypatch.setattr("horizonscan.runner.resume_run", lambda run_id: R())
+    out = page.resume_clicked({"type": "resume-run", "run": "old", "at": "table"}, 1)
+    assert out[2:] == ("table", "k") and order == ["key", "view"]
