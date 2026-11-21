@@ -365,3 +365,7 @@ table.t tr.run-panel-row > td { padding: 0 0 14px; }
 .icon-close { background: none; border: 1px solid var(--line); border-radius: 6px; width: 28px; height: 28px; line-height: 1; color: var(--muted); cursor: pointer; font-size: 14px; }
 .icon-close:hover { color: inherit; border-color: var(--muted); }
 .run-report-frame { width: 100%; height: 75vh; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+
+/* Evaluation page: each cited source of a claim */
+.cited-source { margin-top: 8px; }
+.cited-source pre { margin-top: 4px; }

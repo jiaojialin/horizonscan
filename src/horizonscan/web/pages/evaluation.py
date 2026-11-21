@@ -72,6 +72,26 @@ def _rows(name: str, key: str) -> list[dict]:
         return list(csv.DictReader(fh))
 
 
+def _cited_title(r: dict) -> str:
+    n = len([c for c in r["cited"].split(";") if c.strip()])
+    kind = "item" if r["config"] == "A" else "chunk"
+    return f"Cited {kind}" if n == 1 else f"Cited {kind}s ({n})"
+
+
+def _cited_sources(text: str) -> list:
+    """One block per cited source: its ID (or item title) in bold, then its text."""
+    from ...evaluation import CITED_SEP
+
+    if not (text or "").strip():
+        return [html.Pre("(the cited text is not in the snapshot)")]
+    out = []
+    for piece in text.split(CITED_SEP):
+        head, _, body = piece.partition("\n")
+        out.append(html.Div(className="cited-source", children=[
+            html.B(head), html.Pre(body.strip()) if body.strip() else None]))
+    return out
+
+
 def _label_view():
     claims = [r for r in _rows("claims_to_label.csv", "claim_id") if not r.get("label")]
     branches = [r for r in _rows("branches_to_label.csv", "node_id") if not r.get("label")]
@@ -83,9 +103,9 @@ def _label_view():
     for r in claims[:5]:
         out.append(html.Div(className="bullet", children=[
             html.Div([html.Span(f"{r['config']} · {r['topic']}", className="chip"), html.B(r["claim"])]),
-            html.Details([html.Summary("Cited item" if r["config"] == "A" else "Cited chunk"),
+            html.Details([html.Summary(_cited_title(r)),
                           html.Div(f"Cites: {r['cited']}", className="muted"),
-                          html.Pre(r["cited_text"] or "(the cited text is not in the snapshot)")]),
+                          *_cited_sources(r["cited_text"])]),
             html.Div(className="row", children=[
                 html.Button("Supported", id={"type": "lab", "file": "claims", "id": r["claim_id"], "v": "supported"},
                             className="btn small"),
