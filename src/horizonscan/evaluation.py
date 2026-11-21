@@ -468,7 +468,8 @@ def summarise(results: dict[str, Any]) -> str:
     for tid, t in results["manifest"]["topics"].items():
         failed = sorted(set(t["failed_sources"]) | set(t.get("skipped_sources", [])))
         lines.append(f"| {tid} | {len(t['item_ids'])} | {t['chunks_added']} | {', '.join(failed) or 'none'} |")
-    lines += ["", "## Configurations", "",
+    n_topics = len({r["topic"] for r in runs})
+    lines += ["", f"## Comparison of configurations (averages over {n_topics} topic{'s' if n_topics != 1 else ''})", "",
               "| Configuration | Citation validity | Groundedness (hand label) | Uncited statements | LLM calls / run | "
               "Tokens / run | Time / run (s) | Escalation rate | Runs ended |",
               "|---|---|---|---|---|---|---|---|---|"]
