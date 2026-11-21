@@ -78,6 +78,7 @@ def test_summary_counts_uncited_and_says_na_without_cited_claims(res):
     text = ev.summarise(_results([_row("A", 1), _row("A", 2)]))
     line = next(x for x in text.splitlines() if x.startswith("| A."))
     assert "n/a (0 cited claims)" in line and "| 2 |" in line and "pending labels" not in line
+    assert "## Comparison of configurations (averages over 1 topic)" in text
 
 
 def test_recompute_fills_a_cited_text_from_the_snapshot_and_keeps_labels(res):
