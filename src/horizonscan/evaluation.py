@@ -217,12 +217,12 @@ def collect(config: str, profile: Profile, run: Run, storage: Storage, seconds: 
         shutil.copy(digest.markdown_path, ex / f"{profile.id}.md")
     chunk_text = {}
     for c in claims:
+        if config == "A" and c.chunk_ids:  # A cites item IDs or URLs from memory; there are no chunks
+            chunk_text[c.claim_id] = cited_item_text(c.chunk_ids, items, urls)
+            continue
         for cid in c.chunk_ids[:1]:
-            if config == "A":  # A cites item IDs or URLs from memory; there are no chunks
-                chunk_text[c.claim_id] = cited_item_text(cid, items, urls)
-            else:
-                ch = storage.get(Chunk, cid)
-                chunk_text[c.claim_id] = ch.text if ch else ""
+            ch = storage.get(Chunk, cid)
+            chunk_text[c.claim_id] = ch.text if ch else ""
     branches = storage.find(Branch, run_id=run.run_id) if config == "C" else []
     return {
         "config": config, "topic": profile.id, "run_id": run.run_id, "status": run.status,
@@ -239,29 +239,40 @@ def collect(config: str, profile: Profile, run: Run, storage: Storage, seconds: 
     }
 
 
-def cited_item_text(cid: str, items: dict[str, Item], urls: dict[str, str]) -> str:
-    """What configuration A's citation points to: the snapshot item it names (same match as citation validity)."""
-    item = items.get(cid) or items.get(urls.get(cid.rstrip("/"), ""))
-    if item is None:
-        return (f"The cited ID {cid} matches no item in the snapshot, so nothing supports this claim "
-                "(the model may have invented it).")
-    return f"Cited item: {item.title}\n{item.url}\n\n{item.summary or '(no abstract in the snapshot)'}"
+def cited_item_text(cids: list[str], items: dict[str, Item], urls: dict[str, str]) -> str:
+    """What configuration A's citations point to: the snapshot items they name (same match as citation validity)."""
+    found, missing = [], []
+    for cid in cids:
+        item = items.get(cid) or items.get(urls.get(cid.rstrip("/"), ""))
+        if item is None:
+            missing.append(cid)
+        else:
+            found.append(f"Cited item: {item.title}\n{item.url}\n\n{item.summary or '(no abstract in the snapshot)'}")
+    if not found:
+        return (f"No cited ID ({', '.join(missing)}) matches an item in the snapshot, so nothing supports this "
+                "claim (the model may have invented them).")
+    note = [f"Not in the snapshot (likely invented): {', '.join(missing)}"] if missing else []
+    return "\n\n---\n\n".join(found + note)
 
 
-def refresh_a_cited_text(rows: list[dict]) -> None:
-    """Fill in A's cited text from the snapshot for results written before A's citations were resolved."""
+def refresh_a_cited_text(rows: list[dict]) -> bool:
+    """Fill in A's cited text from the snapshot for results written before A's citations were resolved.
+
+    Returns whether any row changed.
+    """
     todo = [r for r in rows if r["config"] == "A" and r.get("cited") and not (r.get("cited_text") or "").strip()]
     path = paths()["snapshot"] / "horizonscan.sqlite"
     if not todo or not path.exists():
-        return
+        return False
     snap = Storage(path)
     try:
         items = {i.item_id: i for i in snap.all(Item)}
         urls = {i.url.rstrip("/"): i.item_id for i in items.values()}
         for r in todo:
-            r["cited_text"] = cited_item_text(r["cited"].split(";")[0], items, urls)[:1500]
+            r["cited_text"] = cited_item_text(r["cited"].split(";"), items, urls)[:1500]
     finally:
         snap.close()
+    return True
 
 
 def _branch_summary(content: dict[str, Any]) -> str:
@@ -517,9 +528,9 @@ def recompute_summary() -> str:
     res = paths()["results"]
     results = json.loads((res / "results.json").read_text(encoding="utf-8"))
     claim_rows = [c for r in results["runs"] for c in r["claim_rows"]]
-    refresh_a_cited_text(claim_rows)
+    if refresh_a_cited_text(claim_rows):  # rows are shared with results, so save them once
+        (res / "results.json").write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
     write_label_files(claim_rows, [b for r in results["runs"] for b in r["branch_rows"]])
-    (res / "results.json").write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
     text = summarise(results)
     (res / "summary.md").write_text(text, encoding="utf-8")
     return text

@@ -56,9 +56,13 @@ def test_a_citation_resolves_to_the_snapshot_item():
     item = Item(item_id="arxiv:2610.00001", source="arxiv", source_type="paper", url="https://arxiv.org/abs/2610.00001",
                 title="A paper", summary="It shows X.")
     items, urls = {item.item_id: item}, {item.url: item.item_id}
-    assert "A paper" in ev.cited_item_text("arxiv:2610.00001", items, urls)
-    assert "It shows X." in ev.cited_item_text("https://arxiv.org/abs/2610.00001/", items, urls)
-    assert "matches no item" in ev.cited_item_text("arxiv:9999.99999", items, urls)
+    assert "A paper" in ev.cited_item_text(["arxiv:2610.00001"], items, urls)
+    assert "It shows X." in ev.cited_item_text(["https://arxiv.org/abs/2610.00001/"], items, urls)
+    assert "No cited ID (arxiv:9999.99999) matches" in ev.cited_item_text(["arxiv:9999.99999"], items, urls)
+    # A later ID that matches is shown, and the missing one is named, not "nothing supports this claim".
+    both = ev.cited_item_text(["arxiv:9999.99999", "arxiv:2610.00001"], items, urls)
+    assert "A paper" in both and "Not in the snapshot (likely invented): arxiv:9999.99999" in both
+    assert "nothing supports" not in both
 
 
 def _results(claim_rows):
@@ -96,3 +100,12 @@ def test_recompute_fills_a_cited_text_from_the_snapshot_and_keeps_labels(res):
     assert "A paper" in out[0]["cited_text"]
     line = next(x for x in text.splitlines() if x.startswith("| A."))
     assert "100% (1/1)" in line and "| 1 |" in line  # A2 is uncited: not in groundedness, counted as uncited
+
+
+def test_recompute_rewrites_results_json_only_when_a_text_changed(res):
+    res["results"].mkdir(parents=True)
+    path = res["results"] / "results.json"
+    path.write_text(json.dumps(_results([_row("A", 1)])), encoding="utf-8")
+    before = path.stat().st_mtime_ns
+    ev.recompute_summary()
+    assert path.stat().st_mtime_ns == before
