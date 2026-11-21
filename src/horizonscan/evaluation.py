@@ -217,12 +217,13 @@ def collect(config: str, profile: Profile, run: Run, storage: Storage, seconds: 
         shutil.copy(digest.markdown_path, ex / f"{profile.id}.md")
     chunk_text = {}
     for c in claims:
-        if config == "A" and c.chunk_ids:  # A cites item IDs or URLs from memory; there are no chunks
-            chunk_text[c.claim_id] = cited_item_text(c.chunk_ids, items, urls)
+        if not c.chunk_ids:
             continue
-        for cid in c.chunk_ids[:1]:
-            ch = storage.get(Chunk, cid)
-            chunk_text[c.claim_id] = ch.text if ch else ""
+        if config == "A":  # A cites item IDs or URLs from memory; there are no chunks
+            chunk_text[c.claim_id] = cited_item_text(c.chunk_ids, items, urls)
+        else:  # every cited chunk, so each part of a claim can be checked against its own source
+            chunk_text[c.claim_id] = cited_chunk_text(c.chunk_ids, lambda cid: storage.get(Chunk, cid),
+                                                      missing_note=NOT_IN_RUN)
     branches = storage.find(Branch, run_id=run.run_id) if config == "C" else []
     return {
         "config": config, "topic": profile.id, "run_id": run.run_id, "status": run.status,
@@ -231,12 +232,49 @@ def collect(config: str, profile: Profile, run: Run, storage: Storage, seconds: 
         "escalated": bool(cases) or run.status == "held_for_review",
         "triggers": sorted({c.trigger for c in cases}),
         "claim_rows": [{"config": config, "topic": profile.id, "claim_id": c.claim_id, "claim": c.text,
-                        "cited": ";".join(c.chunk_ids), "cited_text": chunk_text.get(c.claim_id, "")[:1500]}
+                        "cited": ";".join(c.chunk_ids), "cited_text": chunk_text.get(c.claim_id, "")}
                        for c in claims],
         "branch_rows": [{"topic": profile.id, "node_id": b.node_id, "depth": b.depth, "critic_total": b.total_score,
                          "status": b.status, "summary": _branch_summary(b.content)} for b in branches
                         if b.total_score is not None],
     }
+
+
+# The cited sources of a claim, one piece per source: its ID (or item title) on the first line, then its text.
+# Pieces are joined by the ASCII record separator, which scraped text never needs (any found is removed), so a
+# Markdown rule ("---") inside a chunk cannot split it.
+CITED_SEP = "\x1e"
+CITED_PER_SOURCE_CHARS = 4000
+CITED_TOTAL_CHARS = 20000
+CITED_MIN_SOURCE_CHARS = 400
+NOT_IN_SNAPSHOT = "(this chunk is not in the snapshot; it may come from a follow-up search during the run)"
+NOT_IN_RUN = "(no chunk with this ID exists in the run, so nothing supports this part; the ID is likely invented)"
+
+
+def _join_sources(pieces: list[tuple[str, str]]) -> str:
+    """Join (head, text) pieces within CITED_TOTAL_CHARS, shortening each text so every source keeps its piece."""
+    if not pieces:
+        return ""
+    overhead = sum(len(h) + 2 for h, _ in pieces)
+    share = max(CITED_MIN_SOURCE_CHARS, (CITED_TOTAL_CHARS - overhead) // len(pieces))
+    cap = min(CITED_PER_SOURCE_CHARS, share)
+    return CITED_SEP.join(f"{h}\n{t.replace(CITED_SEP, '')[:cap]}" for h, t in pieces)
+
+
+def cited_chunk_text(cids: list[str], get_chunk: Callable[[str], Chunk | None], first_text: str = "",
+                     missing_note: str = NOT_IN_SNAPSHOT) -> str:
+    """B and C: every cited chunk, each headed by its ID.
+
+    missing_note: what a missing chunk says. collect() reads the run's own storage, where a missing ID was never
+    retrieved (NOT_IN_RUN); a refresh reads the snapshot, which lacks chunks from follow-up searches. first_text
+    stands in for the first chunk when it is missing (older results kept the first chunk's text).
+    """
+    pieces = []
+    for i, cid in enumerate(cids):
+        ch = get_chunk(cid)
+        text = ch.text if ch else (first_text if i == 0 and first_text.strip() else missing_note)
+        pieces.append((cid, text))
+    return _join_sources(pieces)
 
 
 def cited_item_text(cids: list[str], items: dict[str, Item], urls: dict[str, str]) -> str:
@@ -247,32 +285,44 @@ def cited_item_text(cids: list[str], items: dict[str, Item], urls: dict[str, str
         if item is None:
             missing.append(cid)
         else:
-            found.append(f"Cited item: {item.title}\n{item.url}\n\n{item.summary or '(no abstract in the snapshot)'}")
+            found.append((f"Cited item: {item.title}", f"{item.url}\n\n{item.summary or '(no abstract in the snapshot)'}"))
     if not found:
         return (f"No cited ID ({', '.join(missing)}) matches an item in the snapshot, so nothing supports this "
                 "claim (the model may have invented them).")
-    note = [f"Not in the snapshot (likely invented): {', '.join(missing)}"] if missing else []
-    return "\n\n---\n\n".join(found + note)
+    note = [(f"Not in the snapshot (likely invented): {', '.join(missing)}", "")] if missing else []
+    return _join_sources(found + note)
 
 
-def refresh_a_cited_text(rows: list[dict]) -> bool:
-    """Fill in A's cited text from the snapshot for results written before A's citations were resolved.
+def refresh_cited_text(rows: list[dict]) -> bool:
+    """Bring older results up to date from the snapshot. Returns whether any row changed.
 
-    Returns whether any row changed.
+    A's text comes only from the snapshot's items, so it is rebuilt every time (older results cut it at 1,500
+    characters). B and C rows that kept only the first chunk's text get every cited chunk.
     """
-    todo = [r for r in rows if r["config"] == "A" and r.get("cited") and not (r.get("cited_text") or "").strip()]
+    def old_bc(r):
+        cids = r["cited"].split(";")
+        return r["config"] != "A" and not (r.get("cited_text") or "").startswith(f"{cids[0]}\n")
+
+    todo = [r for r in rows if (r.get("cited") or "").strip() and (r["config"] == "A" or old_bc(r))]
     path = paths()["snapshot"] / "horizonscan.sqlite"
     if not todo or not path.exists():
         return False
+    changed = False
     snap = Storage(path)
     try:
         items = {i.item_id: i for i in snap.all(Item)}
         urls = {i.url.rstrip("/"): i.item_id for i in items.values()}
         for r in todo:
-            r["cited_text"] = cited_item_text(r["cited"].split(";"), items, urls)[:1500]
+            cids = r["cited"].split(";")
+            if r["config"] == "A":
+                text = cited_item_text(cids, items, urls)
+            else:
+                text = cited_chunk_text(cids, lambda cid: snap.get(Chunk, cid), r.get("cited_text") or "")
+            if text != r.get("cited_text"):
+                r["cited_text"], changed = text, True
     finally:
         snap.close()
-    return True
+    return changed
 
 
 def _branch_summary(content: dict[str, Any]) -> str:
@@ -540,7 +590,7 @@ def recompute_summary() -> str:
     res = paths()["results"]
     results = json.loads((res / "results.json").read_text(encoding="utf-8"))
     claim_rows = [c for r in results["runs"] for c in r["claim_rows"]]
-    if refresh_a_cited_text(claim_rows):  # rows are shared with results, so save them once
+    if refresh_cited_text(claim_rows):  # rows are shared with results, so save them once
         (res / "results.json").write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
     write_label_files(claim_rows, [b for r in results["runs"] for b in r["branch_rows"]])
     text = summarise(results)
