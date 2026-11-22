@@ -16,6 +16,7 @@ from __future__ import annotations
 import csv
 import json
 import logging
+import re
 import shutil
 import time
 import uuid
@@ -477,11 +478,24 @@ def read_labels(path: Path, key: str) -> dict[str, str]:
         return {row[key]: (row.get("label") or "").strip().lower() for row in csv.DictReader(fh)}
 
 
+def read_notes(path: Path, key: str) -> dict[str, str]:
+    """The labeller's optional reason for each label (one line)."""
+    if not path.exists():
+        return {}
+    with open(path, newline="", encoding="utf-8") as fh:
+        return {row[key]: clean_note(row.get("note")) for row in csv.DictReader(fh) if clean_note(row.get("note"))}
+
+
+def clean_note(text: str | None) -> str:
+    return " ".join((text or "").split())[:500]
+
+
 def write_label_files(rows: list[dict], branch_rows: list[dict]) -> None:
     res = paths()["results"]
     res.mkdir(parents=True, exist_ok=True)
     claims_path, branches_path = res / "claims_to_label.csv", res / "branches_to_label.csv"
     old_claims, old_branches = read_labels(claims_path, "claim_id"), read_labels(branches_path, "node_id")
+    claim_notes, branch_notes = read_notes(claims_path, "claim_id"), read_notes(branches_path, "node_id")
     # About 10 claims per digest, as the plan's labelling budget. Only claims that cite something: a statement
     # with no citation has no source to check, so it is counted as uncited in the summary instead of labelled.
     by_run: dict[tuple, list] = {}
@@ -490,15 +504,17 @@ def write_label_files(rows: list[dict], branch_rows: list[dict]) -> None:
             by_run.setdefault((r["config"], r["topic"]), []).append(r)
     sample = [r for group in by_run.values() for i, r in enumerate(group) if i < 10 or old_claims.get(r["claim_id"])]
     with open(claims_path, "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=["config", "topic", "claim_id", "claim", "cited", "cited_text", "label"])
+        w = csv.DictWriter(fh, fieldnames=["config", "topic", "claim_id", "claim", "cited", "cited_text", "label",
+                                            "note"], extrasaction="ignore")
         w.writeheader()
         for r in sample:
-            w.writerow({**r, "label": old_claims.get(r["claim_id"], "")})
+            w.writerow({**r, "label": old_claims.get(r["claim_id"], ""), "note": claim_notes.get(r["claim_id"], "")})
     with open(branches_path, "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=["topic", "node_id", "depth", "critic_total", "status", "summary", "label"])
+        w = csv.DictWriter(fh, fieldnames=["topic", "node_id", "depth", "critic_total", "status", "summary", "label",
+                                            "note"], extrasaction="ignore")
         w.writeheader()
         for r in branch_rows[:20 * 4]:
-            w.writerow({**r, "label": old_branches.get(r["node_id"], "")})
+            w.writerow({**r, "label": old_branches.get(r["node_id"], ""), "note": branch_notes.get(r["node_id"], "")})
 
 
 def pct(n: int, d: int) -> str:
@@ -572,7 +588,34 @@ def summarise(results: dict[str, Any]) -> str:
         lines.append(f"| {r['config']} | {r['topic']} | {r['status']} | {r['claims']} | {pct(r['valid_citations'], r['citations'])} | "
                      f"{r['llm_calls']} | {r['tokens']:,} | {r['seconds']:.0f} | {', '.join(r['triggers']) or '—'} |")
     lines += ["", "The sample is small (four topics, one labeller), so counts are shown next to percentages.", ""]
+    lines += _notes_section(runs, labels, blabels, read_notes(res / "claims_to_label.csv", "claim_id"),
+                            read_notes(res / "branches_to_label.csv", "node_id"))
     return "\n".join(lines)
+
+
+def _md(text: str) -> str:
+    """Plain text in a Markdown list item: no markup, links or HTML from the labelled content."""
+    return re.sub(r"([\\`*_\[\]<>#|])", r"\\\1", text)
+
+
+def _notes_section(runs, labels, blabels, cnotes, bnotes) -> list[str]:
+    """The labeller's reasons, by configuration, for the report's error analysis."""
+    lines = []
+    for cfg_key, (_, name) in CONFIGS.items():
+        rows = [c for r in runs if r["config"] == cfg_key for c in r["claim_rows"] if cnotes.get(c["claim_id"])]
+        if rows:
+            lines += [f"### {cfg_key}. {name}", ""]
+            lines += [f"- {c['topic']} · {labels.get(c['claim_id']) or 'unlabelled'}: "
+                      f"{_md(c['claim'][:120])}{'…' if len(c['claim']) > 120 else ''} — {_md(cnotes[c['claim_id']])}"
+                      for c in rows]
+            lines.append("")
+    branches = [b for r in runs if r["config"] == "C" for b in r["branch_rows"] if bnotes.get(b["node_id"])]
+    if branches:
+        lines += ["### Branches (C)", ""]
+        lines += [f"- {b['topic']} · depth {b['depth']} · Critic {float(b['critic_total']):.2f} · "
+                  f"{blabels.get(b['node_id']) or 'unlabelled'} — {_md(bnotes[b['node_id']])}" for b in branches]
+        lines.append("")
+    return (["## Labeller notes", ""] + lines) if lines else []
 
 
 def refresh_summary() -> str | None:
