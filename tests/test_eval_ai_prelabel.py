@@ -161,3 +161,40 @@ def test_summary_counts_only_confirmed_labels_and_reports_the_judge_separately(r
     assert "| B. RAG, single pass | 2 | 0% (0/2) | 2 | 50% (1/2) |" in ai
     assert "| C. Full HorizonScan | 2 | 0% (0/2) | 0 | n/a (0) |" in ai
     assert "gemini-4-neon" in ai and "does not see which configuration" in ai
+
+
+def test_a_rejected_key_stops_the_batch_at_once(res):
+    ev.write_label_files(CLAIMS, [])
+    j = _judge({"gemini-4-neon": RuntimeError("400 INVALID_ARGUMENT API_KEY_INVALID"), "gemini-4-argon": _answer()})
+    counts = judge_mod.prelabel_claims(j)
+    assert counts["done"] == 0 and len(j.client.models.calls) == 1  # no call per claim per model
+
+
+def test_no_key_logs_and_returns_instead_of_crashing(res, monkeypatch):
+    ev.write_label_files(CLAIMS, [])
+    monkeypatch.setattr(judge_mod, "get_secret", lambda name: None)
+    assert judge_mod.prelabel_claims() == {"todo": 4, "done": 0, "failed": 0}
+
+
+def test_a_claim_labelled_before_the_judge_reaches_it_is_not_paid_for(res):
+    ev.write_label_files(CLAIMS, [])
+    j = _judge({"gemini-4-neon": _answer()})
+    real = j.judge
+
+    def judge_then_person_labels(prompt):
+        out = real(prompt)
+        if "Claim B0" in prompt:
+            page._set_label("claims", "B1", "supported", "mine")  # the person confirms the next one meanwhile
+        return out
+    j.judge = judge_then_person_labels
+    counts = judge_mod.prelabel_claims(j)
+    assert counts["done"] == 3 and len(j.client.models.calls) == 3  # B1 was skipped, not judged
+    b1 = next(r for r in page._rows("claims_to_label.csv", "claim_id") if r["claim_id"] == "B1")
+    assert (b1["label"], b1["ai_label"]) == ("supported", "")
+
+
+def test_the_summary_shows_the_ai_section_right_after_the_batch(res):
+    (res["results"] / "results.json").write_text(json.dumps(_results()), encoding="utf-8")
+    ev.write_label_files(CLAIMS, [])
+    judge_mod.prelabel_claims(_judge({"gemini-4-neon": _answer()}))
+    assert "## AI judge (pre-labels)" in (res["results"] / "summary.md").read_text()

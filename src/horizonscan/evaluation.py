@@ -732,7 +732,9 @@ def refresh_summary() -> str | None:
     if not path.exists():
         return None
     text = summarise(json.loads(path.read_text(encoding="utf-8")))
-    (res / "summary.md").write_text(text, encoding="utf-8")
+    tmp = res / "summary.md.tmp"  # the page may read it while the AI pre-label job writes it
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(res / "summary.md")
     return text
 
 

@@ -126,6 +126,8 @@ class GeminiJudge:
                     continue
                 except Exception as exc:  # noqa: BLE001 - the SDK raises generic API errors
                     msg = redact(str(exc))
+                    if _key_rejected(msg):  # every model would fail the same way: stop the batch now
+                        raise JudgeUnavailable("Gemini rejected the API key: " + msg[:200]) from None
                     if _model_missing(msg):
                         log.warning("AI judge model %s is not available; trying the next one", model)
                         self.dead.add(model)
@@ -145,6 +147,10 @@ class GeminiJudge:
         raise RuntimeError("the AI judge could not label this claim")
 
 
+def _key_rejected(msg: str) -> bool:
+    return any(t in msg for t in ("401", "403", "API_KEY_INVALID", "UNAUTHENTICATED", "PERMISSION_DENIED"))
+
+
 def _model_missing(msg: str) -> bool:
     low = msg.lower()
     return ("404" in msg or "NOT_FOUND" in msg or "not found" in low or "is not supported" in low
@@ -157,7 +163,7 @@ def prelabel_claims(judge: GeminiJudge | None = None, redo: bool = False) -> dic
     Each answer is saved as soon as it arrives, under the label-file lock, so a label the human confirms
     meanwhile is kept and a stopped run loses nothing.
     """
-    from .evaluation import paths, read_label_rows, update_label_row
+    from .evaluation import paths, read_label_rows, refresh_summary, update_label_row
 
     path = paths()["results"] / "claims_to_label.csv"
     rows = read_label_rows(path)
@@ -166,8 +172,15 @@ def prelabel_claims(judge: GeminiJudge | None = None, redo: bool = False) -> dic
     log.info("AI pre-label: %d claims to suggest labels for", len(todo))
     if not todo:
         return counts
-    judge = judge or GeminiJudge()
+    try:
+        judge = judge or GeminiJudge()
+    except JudgeUnavailable as exc:
+        log.error("AI pre-label stopped: %s", exc)
+        return counts
     for i, row in enumerate(todo, 1):
+        now = next((r for r in read_label_rows(path) if r["claim_id"] == row["claim_id"]), None)
+        if now is None or now.get("label"):  # labelled by the person meanwhile (or gone): don't pay for it
+            continue
         try:
             fields = judge.judge(claim_prompt(row))
         except JudgeUnavailable as exc:
@@ -177,8 +190,14 @@ def prelabel_claims(judge: GeminiJudge | None = None, redo: bool = False) -> dic
             counts["failed"] += 1
             log.warning("AI pre-label %d/%d failed for %s: %s", i, len(todo), row["claim_id"], redact(str(exc))[:200])
             continue
-        update_label_row(path, "claim_id", row["claim_id"], fields, only_if_unlabelled=True)
+        if not update_label_row(path, "claim_id", row["claim_id"], fields, only_if_unlabelled=True):
+            continue  # the person confirmed a label while the judge was answering: theirs stands
         counts["done"] += 1
         log.info("AI pre-label %d/%d (%s): %s", i, len(todo), fields["ai_model"], fields["ai_label"])
     log.info("AI pre-label finished: %d suggested, %d failed", counts["done"], counts["failed"])
+    if counts["done"]:
+        try:
+            refresh_summary()  # so the AI judge section shows without a Recompute
+        except (OSError, ValueError, KeyError) as exc:
+            log.warning("AI pre-label: could not refresh the summary: %s", exc)
     return counts
