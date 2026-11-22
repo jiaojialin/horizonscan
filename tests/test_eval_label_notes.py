@@ -111,3 +111,26 @@ def test_undo_clears_the_label_keeps_the_note_and_shows_the_card_first(res):
     assert "value='number not in chunk'" in view  # its note box is filled in
     page._unset_label("claims", "missing")  # an unknown ID changes nothing
     assert [r["claim_id"] for r in _csv(res, "claims_to_label.csv").values()] == ["c2", "c1"]
+
+
+def test_summary_keeps_each_note_on_one_list_line(res):
+    claims = [dict(CLAIMS[0], claim="Line one\n\n---\n~~struck~~ line")]
+    ev.write_label_files(claims, [])
+    page._set_label("claims", "c1", "not_supported", "n")
+    results = _results()
+    results["runs"][0]["claim_rows"] = claims
+    assert "Line one --- \\~\\~struck\\~\\~ line — n" in ev.summarise(results)
+
+
+def test_a_noted_row_past_the_sample_survives_undo_and_recompute(res):
+    claims = [{"config": "B", "topic": "fm", "claim_id": f"c{i}", "claim": f"claim {i}", "cited": "k",
+               "cited_text": "t"} for i in range(12)]
+    ev.write_label_files(claims, [])
+    rows = list(_csv(res, "claims_to_label.csv").values())
+    # a row labelled when it was in the sample, now 11th after an earlier claim was inserted
+    claims.insert(0, dict(claims[0], claim_id="new"))
+    page._set_label("claims", "c9", "supported", "keep me")
+    page._unset_label("claims", "c9")
+    ev.write_label_files(claims, [])
+    after = _csv(res, "claims_to_label.csv")
+    assert len(rows) == 10 and after["c9"]["note"] == "keep me" and after["c9"]["label"] == ""

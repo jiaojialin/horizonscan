@@ -502,7 +502,8 @@ def write_label_files(rows: list[dict], branch_rows: list[dict]) -> None:
     for r in rows:
         if r.get("cited"):
             by_run.setdefault((r["config"], r["topic"]), []).append(r)
-    sample = [r for group in by_run.values() for i, r in enumerate(group) if i < 10 or old_claims.get(r["claim_id"])]
+    sample = [r for group in by_run.values() for i, r in enumerate(group) if i < 10 or old_claims.get(r["claim_id"])
+              or claim_notes.get(r["claim_id"])]  # an undone label keeps its note, so keep its row too
     with open(claims_path, "w", newline="", encoding="utf-8") as fh:
         w = csv.DictWriter(fh, fieldnames=["config", "topic", "claim_id", "claim", "cited", "cited_text", "label",
                                             "note"], extrasaction="ignore")
@@ -595,7 +596,7 @@ def summarise(results: dict[str, Any]) -> str:
 
 def _md(text: str) -> str:
     """Plain text in a Markdown list item: no markup, links or HTML from the labelled content."""
-    return re.sub(r"([\\`*_\[\]<>#|])", r"\\\1", text)
+    return re.sub(r"([\\`*_\[\]<>#|~])", r"\\\1", " ".join(text.split()))
 
 
 def _notes_section(runs, labels, blabels, cnotes, bnotes) -> list[str]:
