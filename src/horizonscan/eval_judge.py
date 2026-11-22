@@ -1,0 +1,184 @@
+"""AI pre-labels for the evaluation's claims: a Gemini judge suggests a label, its reasoning and a note.
+
+The judge is a different model family from the pipeline (Claude writes and critiques the digests), so it does
+not grade its own family's work. Its suggestions are saved next to the human label (ai_label, ai_reason,
+ai_note, ai_model) and never replace it: only a label the human confirms counts as groundedness. The summary
+also reports the judge's own verdicts and how often it agreed with the human.
+
+The judge does not see which configuration wrote the claim, so it cannot favour one.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Any, Callable
+
+from .config import get_config, get_secret, redact
+from .embeddings import quota_error, retry_delay_seconds
+
+log = logging.getLogger("horizonscan.eval")
+
+AI_FIELDS = ("ai_label", "ai_reason", "ai_note", "ai_model")
+FAILURE_TYPES = ("Overgeneralised", "Number not in chunk", "Not in cited source", "Invented detail",
+                 "Wrong attribution", "Missing source")
+
+SYSTEM = f"""You check whether one claim from a research digest is supported by the sources it cites.
+
+You get the claim and every cited source. Each source starts with its ID and, after " · ", its publisher (the
+author or organisation). The writer saw that publisher with the source, so a publisher named in the claim
+counts as sourced.
+
+How to judge:
+1. Split the claim into its factual parts: each entity, number, date, ranking, comparison, quantifier ("most",
+   "all", "five"), and each description of what something is or does.
+2. A part is backed only if a cited source states it or directly implies it. General knowledge does not count.
+   A source whose text says it is not in the snapshot or not in the run backs nothing.
+3. Hedged wording ("the authors report", "claims") is fine when the source is the authors' own report.
+4. Be strict about overgeneralisation (a property claimed for a group that holds for only some members),
+   numbers, rankings and dates. Paraphrase is fine; a changed meaning is not.
+5. The claim is supported only if every part is backed.
+
+Write the note as one line (at most 200 characters) that starts with "Supported:" or with one failure type:
+{", ".join(f'"{t}:"' for t in FAILURE_TYPES)}. Name the source IDs that back or fail the claim."""
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "parts": {"type": "array", "items": {"type": "object", "properties": {
+            "part": {"type": "string", "description": "one factual part of the claim, quoted or paraphrased"},
+            "verdict": {"type": "string", "enum": ["backed", "not_backed"]},
+            "evidence": {"type": "string", "description": "the source ID and what it says, or why nothing backs it"},
+        }, "required": ["part", "verdict", "evidence"]}},
+        "label": {"type": "string", "enum": ["supported", "not_supported"]},
+        "note": {"type": "string"},
+    },
+    "required": ["parts", "label", "note"],
+}
+
+
+def claim_prompt(row: dict) -> str:
+    from .evaluation import CITED_SEP
+
+    sources = (row.get("cited_text") or "").split(CITED_SEP)
+    body = "\n\n".join(f"--- Source {i + 1}\n{s.strip()}" for i, s in enumerate(sources) if s.strip())
+    return f"Claim:\n{row['claim']}\n\nCited IDs: {row.get('cited', '')}\n\nCited sources:\n\n{body or '(none)'}"
+
+
+def verdict(data: dict, model: str) -> dict[str, str]:
+    """The judge's answer as the four saved fields. The label follows the parts: one unbacked part fails it."""
+    parts = [p for p in data.get("parts") or [] if isinstance(p, dict)]
+    if not parts or data.get("label") not in ("supported", "not_supported"):
+        raise ValueError("the judge's answer has no parts or no valid label")
+    backed = all(p.get("verdict") == "backed" for p in parts)
+    label = "supported" if backed else "not_supported"
+    reason = "\n".join(f"{'✓' if p.get('verdict') == 'backed' else '✗'} {p.get('part', '').strip()} — "
+                       f"{p.get('evidence', '').strip()}" for p in parts)
+    if label != data["label"]:
+        reason += f"\n(The judge said {data['label'].replace('_', ' ')}, but its parts say otherwise; the parts win.)"
+    note = " ".join(str(data.get("note") or "").split())[:300]
+    return {"ai_label": label, "ai_reason": reason, "ai_note": note, "ai_model": model}
+
+
+class JudgeUnavailable(RuntimeError):
+    """No judge model can answer (none found, or every quota is used up)."""
+
+
+class GeminiJudge:
+    """Tries each model in config judge.models in order; a model that is unknown or out of quota is skipped."""
+
+    def __init__(self, client: Any = None, models: list[str] | None = None, sleep: Callable[[float], None] = time.sleep):
+        cfg = get_config().get("judge") or {}
+        self.models = list(models or cfg.get("models") or ["gemini-4-argon"])
+        self.thinking = str(cfg.get("thinking_level", "high")).upper()
+        self.max_tokens = int(cfg.get("max_output_tokens", 8192))
+        self.sleep = sleep
+        self.dead: set[str] = set()
+        if client is None:
+            from google import genai
+
+            key = get_secret("GEMINI_API_KEY")
+            if not key:
+                raise JudgeUnavailable("GEMINI_API_KEY is not set. Paste it on the Settings page.")
+            client = genai.Client(api_key=key)
+        self.client = client
+
+    def _config(self):
+        from google.genai import types
+
+        return types.GenerateContentConfig(
+            system_instruction=SYSTEM, temperature=0, max_output_tokens=self.max_tokens,
+            response_mime_type="application/json", response_json_schema=SCHEMA,
+            thinking_config=types.ThinkingConfig(thinking_level=self.thinking))
+
+    def judge(self, prompt: str) -> dict[str, str]:
+        for model in self.models:
+            if model in self.dead:
+                continue
+            for attempt in range(4):
+                try:
+                    resp = self.client.models.generate_content(model=model, contents=prompt, config=self._config())
+                    return verdict(json.loads(resp.text or ""), model)
+                except (ValueError, json.JSONDecodeError) as exc:  # a malformed answer: ask again, then move on
+                    log.warning("AI judge %s gave an unusable answer: %s", model, str(exc)[:200])
+                    if attempt >= 1:
+                        break
+                    continue
+                except Exception as exc:  # noqa: BLE001 - the SDK raises generic API errors
+                    msg = redact(str(exc))
+                    if _model_missing(msg):
+                        log.warning("AI judge model %s is not available; trying the next one", model)
+                        self.dead.add(model)
+                        break
+                    if quota_error(msg) is not None:
+                        log.warning("AI judge model %s is out of quota; trying the next one", model)
+                        self.dead.add(model)
+                        break
+                    if attempt < 3 and any(c in msg for c in ("429", "RESOURCE_EXHAUSTED", "500", "503", "UNAVAILABLE")):
+                        asked = retry_delay_seconds(msg)
+                        self.sleep(asked if asked is not None else 2 ** attempt * 3)
+                        continue
+                    log.warning("AI judge %s failed: %s", model, msg[:300])
+                    break
+        if all(m in self.dead for m in self.models):
+            raise JudgeUnavailable("No judge model is available: " + ", ".join(self.models))
+        raise RuntimeError("the AI judge could not label this claim")
+
+
+def _model_missing(msg: str) -> bool:
+    low = msg.lower()
+    return ("404" in msg or "NOT_FOUND" in msg or "not found" in low or "is not supported" in low
+            or ("400" in msg and "model" in low and ("invalid" in low or "unknown" in low)))
+
+
+def prelabel_claims(judge: GeminiJudge | None = None, redo: bool = False) -> dict[str, int]:
+    """Suggest a label for every claim the human has not labelled (and the judge has not, unless redo).
+
+    Each answer is saved as soon as it arrives, under the label-file lock, so a label the human confirms
+    meanwhile is kept and a stopped run loses nothing.
+    """
+    from .evaluation import paths, read_label_rows, update_label_row
+
+    path = paths()["results"] / "claims_to_label.csv"
+    rows = read_label_rows(path)
+    todo = [r for r in rows if not r.get("label") and (redo or not r.get("ai_label"))]
+    counts = {"todo": len(todo), "done": 0, "failed": 0}
+    log.info("AI pre-label: %d claims to suggest labels for", len(todo))
+    if not todo:
+        return counts
+    judge = judge or GeminiJudge()
+    for i, row in enumerate(todo, 1):
+        try:
+            fields = judge.judge(claim_prompt(row))
+        except JudgeUnavailable as exc:
+            log.error("AI pre-label stopped: %s", exc)
+            break
+        except Exception as exc:  # noqa: BLE001 - one bad claim should not stop the batch
+            counts["failed"] += 1
+            log.warning("AI pre-label %d/%d failed for %s: %s", i, len(todo), row["claim_id"], redact(str(exc))[:200])
+            continue
+        update_label_row(path, "claim_id", row["claim_id"], fields, only_if_unlabelled=True)
+        counts["done"] += 1
+        log.info("AI pre-label %d/%d (%s): %s", i, len(todo), fields["ai_model"], fields["ai_label"])
+    log.info("AI pre-label finished: %d suggested, %d failed", counts["done"], counts["failed"])
+    return counts

@@ -44,6 +44,9 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--topics", help="comma-separated topic ids from eval/topics.yaml")
     e.add_argument("--configs", default="A,B,C")
     e.add_argument("--faults", action="store_true", help="also run the fault tests")
+    e.add_argument("--prelabel", action="store_true",
+                   help="only ask the AI judge (Gemini) to suggest labels for unlabelled claims")
+    e.add_argument("--redo", action="store_true", help="with --prelabel: also redo claims the judge already did")
 
     args = parser.parse_args(argv)
 
@@ -86,6 +89,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{'OK ' if status == 'ok' else 'BAD'} {url}  {'' if status == 'ok' else status}")
             bad += status != "ok"
         return 1 if bad else 0
+
+    if args.cmd == "eval" and args.prelabel:
+        from .eval_judge import prelabel_claims
+
+        counts = prelabel_claims(redo=args.redo)
+        return 0 if counts["done"] or not counts["todo"] else 1
 
     if args.cmd == "eval":
         from .evaluation import run_evaluation

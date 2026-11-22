@@ -13,7 +13,9 @@ keys, no network and no cost.
 """
 from __future__ import annotations
 
+import contextlib
 import csv
+import fcntl
 import json
 import logging
 import re
@@ -525,32 +527,76 @@ def clean_note(text: str | None) -> str:
     return " ".join((text or "").split())[:500]
 
 
+# Per-row fields a person or the AI judge adds to a label file. Recompute rebuilds the files from results.json,
+# so these are carried over by row ID.
+LABEL_FIELDS = ("label", "note", "ai_label", "ai_reason", "ai_note", "ai_model")
+CLAIM_COLUMNS = ["config", "topic", "claim_id", "claim", "cited", "cited_text", *LABEL_FIELDS]
+BRANCH_COLUMNS = ["topic", "node_id", "depth", "critic_total", "status", "summary", *LABEL_FIELDS]
+
+
+@contextlib.contextmanager
+def labels_lock():
+    """One writer at a time for the label files: the page, Recompute and the AI pre-label job all write them."""
+    res = paths()["results"]
+    res.mkdir(parents=True, exist_ok=True)
+    with open(res / ".labels.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def read_label_rows(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    with open(path, newline="", encoding="utf-8") as fh:
+        return [{**{f: "" for f in LABEL_FIELDS}, **{k: v or "" for k, v in r.items() if k}}
+                for r in csv.DictReader(fh)]
+
+
+def write_label_rows(path: Path, rows: list[dict]) -> None:
+    """Write a label file atomically (a reader never sees half a file)."""
+    cols = CLAIM_COLUMNS if path.name.startswith("claims") else BRANCH_COLUMNS
+    tmp = path.with_suffix(".tmp")
+    with open(tmp, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=cols, extrasaction="ignore", restval="")
+        w.writeheader()
+        w.writerows(rows)
+    tmp.replace(path)
+
+
+def update_label_row(path: Path, key: str, row_id: str, fields: dict[str, str], only_if_unlabelled: bool = False) -> bool:
+    """Set fields on one row, re-reading the file under the lock so other writers' changes are kept."""
+    with labels_lock():
+        rows = read_label_rows(path)
+        hit = next((r for r in rows if r[key] == row_id), None)
+        if hit is None or (only_if_unlabelled and hit.get("label")):
+            return False
+        hit.update(fields)
+        write_label_rows(path, rows)
+        return True
+
+
 def write_label_files(rows: list[dict], branch_rows: list[dict]) -> None:
     res = paths()["results"]
     res.mkdir(parents=True, exist_ok=True)
     claims_path, branches_path = res / "claims_to_label.csv", res / "branches_to_label.csv"
-    old_claims, old_branches = read_labels(claims_path, "claim_id"), read_labels(branches_path, "node_id")
-    claim_notes, branch_notes = read_notes(claims_path, "claim_id"), read_notes(branches_path, "node_id")
-    # About 10 claims per digest, as the plan's labelling budget. Only claims that cite something: a statement
-    # with no citation has no source to check, so it is counted as uncited in the summary instead of labelled.
-    by_run: dict[tuple, list] = {}
-    for r in rows:
-        if r.get("cited"):
-            by_run.setdefault((r["config"], r["topic"]), []).append(r)
-    sample = [r for group in by_run.values() for i, r in enumerate(group) if i < 10 or old_claims.get(r["claim_id"])
-              or claim_notes.get(r["claim_id"])]  # an undone label keeps its note, so keep its row too
-    with open(claims_path, "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=["config", "topic", "claim_id", "claim", "cited", "cited_text", "label",
-                                            "note"], extrasaction="ignore")
-        w.writeheader()
-        for r in sample:
-            w.writerow({**r, "label": old_claims.get(r["claim_id"], ""), "note": claim_notes.get(r["claim_id"], "")})
-    with open(branches_path, "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=["topic", "node_id", "depth", "critic_total", "status", "summary", "label",
-                                            "note"], extrasaction="ignore")
-        w.writeheader()
-        for r in branch_rows[:20 * 4]:
-            w.writerow({**r, "label": old_branches.get(r["node_id"], ""), "note": branch_notes.get(r["node_id"], "")})
+    with labels_lock():
+        kept_c = {r["claim_id"]: {f: r[f] for f in LABEL_FIELDS} for r in read_label_rows(claims_path)}
+        kept_b = {r["node_id"]: {f: r[f] for f in LABEL_FIELDS} for r in read_label_rows(branches_path)}
+        # About 10 claims per digest, as the plan's labelling budget. Only claims that cite something: a statement
+        # with no citation has no source to check, so it is counted as uncited in the summary instead of labelled.
+        # A row past the sample stays when it holds anything (a label, a note, an AI suggestion).
+        by_run: dict[tuple, list] = {}
+        for r in rows:
+            if r.get("cited"):
+                by_run.setdefault((r["config"], r["topic"]), []).append(r)
+        held = lambda rid: any((kept_c.get(rid) or {}).values())  # noqa: E731
+        sample = [r for group in by_run.values() for i, r in enumerate(group) if i < 10 or held(r["claim_id"])]
+        blank = {f: "" for f in LABEL_FIELDS}
+        write_label_rows(claims_path, [{**r, **blank, **kept_c.get(r["claim_id"], {})} for r in sample])
+        write_label_rows(branches_path, [{**r, **blank, **kept_b.get(r["node_id"], {})} for r in branch_rows[:20 * 4]])
 
 
 def pct(n: int, d: int) -> str:
@@ -624,9 +670,34 @@ def summarise(results: dict[str, Any]) -> str:
         lines.append(f"| {r['config']} | {r['topic']} | {r['status']} | {r['claims']} | {pct(r['valid_citations'], r['citations'])} | "
                      f"{r['llm_calls']} | {r['tokens']:,} | {r['seconds']:.0f} | {', '.join(r['triggers']) or '—'} |")
     lines += ["", "The sample is small (four topics, one labeller), so counts are shown next to percentages.", ""]
+    lines += _ai_section(runs, labels, read_label_rows(res / "claims_to_label.csv"))
     lines += _notes_section(runs, labels, blabels, read_notes(res / "claims_to_label.csv", "claim_id"),
                             read_notes(res / "branches_to_label.csv", "node_id"))
     return "\n".join(lines)
+
+
+def _ai_section(runs, labels, claim_file_rows) -> list[str]:
+    """The AI judge's own verdicts, and how often the human agreed with it (only confirmed labels are groundedness)."""
+    ai = {r["claim_id"]: r for r in claim_file_rows if r.get("ai_label")}
+    if not ai:
+        return []
+    lines = ["## AI judge (pre-labels)", "",
+             "| Configuration | AI-judged claims | AI groundedness | Human-reviewed | Human agreed with AI |",
+             "|---|---|---|---|---|"]
+    for cfg_key, (_, name) in CONFIGS.items():
+        ids = [c["claim_id"] for r in runs if r["config"] == cfg_key for c in r["claim_rows"] if c["claim_id"] in ai]
+        if not ids:
+            continue
+        sup = sum(ai[i]["ai_label"] == "supported" for i in ids)
+        both = [i for i in ids if labels.get(i)]
+        agree = sum(labels[i] == ai[i]["ai_label"] for i in both)
+        lines.append(f"| {cfg_key}. {name} | {len(ids)} | {pct(sup, len(ids))} | {len(both)} | {pct(agree, len(both))} |")
+    models = sorted({r["ai_model"] for r in ai.values() if r.get("ai_model")})
+    lines += ["", f"Judge model{'s' if len(models) != 1 else ''}: {', '.join(models) or 'unknown'} (Gemini, so Claude does not "
+              "grade Claude). The judge does not see which configuration wrote a claim. Groundedness in the table "
+              "above counts only labels a person confirmed; this table is the judge's own view and its agreement "
+              "with the person on the claims they reviewed.", ""]
+    return lines
 
 
 def _md(text: str) -> str:
