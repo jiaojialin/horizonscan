@@ -1,7 +1,6 @@
 """Evaluation: Run evaluation, Replay (no keys, no network, no cost), label claims and branches, see results."""
 from __future__ import annotations
 
-import csv
 import os
 import subprocess
 import sys
@@ -30,19 +29,36 @@ def _poll_ms() -> int:
     return max(4000, poll_ms(True)) if _running() else poll_ms(False)
 
 
+def _spawn(args: list[str]) -> None:
+    global _proc
+    log = open(data_dir() / LOG, "w")
+    _proc = subprocess.Popen([sys.executable, "-m", "horizonscan.cli", *args], cwd=str(ROOT), stdout=log,
+                             stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+    log.close()  # the child keeps its own handle
+
+
+def _start_prelabel() -> str:
+    from ...config import get_secret
+
+    if _running():
+        return "An evaluation or AI pre-label job is already running."
+    if not get_secret("GEMINI_API_KEY"):
+        return "Set the Gemini API key on the Settings page first."
+    if not (_paths()["results"] / "claims_to_label.csv").exists():
+        return "There are no claims to label yet. Run the evaluation first."
+    _spawn(["eval", "--prelabel"])
+    return ("AI pre-label started (Gemini). Progress shows in the log above; suggestions appear on each claim as "
+            "you move through the cards. Claims you have already labelled are left alone.")
+
+
 def _start(replay: bool) -> str:
     if _running():
-        return "An evaluation is already running."
+        return "An evaluation or AI pre-label job is already running."
     if not replay and missing_required_keys():
         return f"Set these keys on the Settings page first: {', '.join(missing_required_keys())}."
     if replay and not (_paths()["snapshot"] / "manifest.json").exists():
         return "There is no recorded evaluation to replay yet. Run the evaluation once with keys."
-    global _proc
-    log = open(data_dir() / LOG, "w")
-    args = [sys.executable, "-m", "horizonscan.cli", "eval", "--faults"] + (["--replay"] if replay else [])
-    _proc = subprocess.Popen(args, cwd=str(ROOT), stdout=log, stderr=subprocess.STDOUT,
-                             env={**os.environ, "PYTHONUNBUFFERED": "1"})
-    log.close()  # the child keeps its own handle
+    _spawn(["eval", "--faults"] + (["--replay"] if replay else []))
     return ("Replay started: it reruns the recorded evaluation from the snapshot." if replay else
             "Evaluation started. It harvests the four topics once, then runs A, B and C and the fault tests. "
             "This takes a while.")
@@ -65,11 +81,9 @@ def _summary():
 
 
 def _rows(name: str, key: str) -> list[dict]:
-    path = _paths()["results"] / name
-    if not path.exists():
-        return []
-    with open(path, newline="", encoding="utf-8") as fh:
-        return list(csv.DictReader(fh))
+    from ...evaluation import read_label_rows
+
+    return read_label_rows(_paths()["results"] / name)
 
 
 def _cited_title(r: dict) -> str:
@@ -148,10 +162,14 @@ def _card(kind: str, current: str | None = None) -> list:
     i = _index(rows, key, current)
     r = rows[i]
     done = sum(1 for x in rows if x.get("label"))
+    suggested = sum(1 for x in rows if x.get("ai_label") and not x.get("label"))
     head = [html.Span(f"{noun} {i + 1} of {len(rows)}", className="chip"),
-            html.Span(f"{done} labelled, {len(rows) - done} to go", className="muted")]
+            html.Span(f"{done} labelled, {len(rows) - done} to go"
+                      + (f" ({suggested} with an AI suggestion to review)" if suggested else ""), className="muted")]
     if r.get("label"):
         head.append(html.Span(f"Your label: {r['label'].replace('_', ' ')}", className="chip"))
+    elif r.get("ai_label"):
+        head.append(html.Span("AI suggestion, not confirmed yet", className="chip"))
     if kind == "claims":
         body = [html.Div([html.Span(f"{r['config']} · {r['topic']}", className="chip"), html.B(r["claim"])]),
                 html.Details([html.Summary(_cited_title(r)),
@@ -161,20 +179,34 @@ def _card(kind: str, current: str | None = None) -> list:
         body = [html.Div([html.Span(f"{r['topic']} · depth {r['depth']} · Critic {float(r['critic_total']):.2f}",
                                     className="chip")]),
                 html.P(r["summary"])]
+    if r.get("ai_label"):
+        body.append(_ai_block(r))
+    pick = r.get("label") or r.get("ai_label") or None  # the AI's pick is pre-filled until you confirm your own
+    note = r.get("note") if r.get("label") else (r.get("note") or r.get("ai_note"))
     ids = {"file": kind, "id": r[key]}
     nav = lambda d, text: html.Button(text, id={"type": "nav", "file": kind, "dir": d},  # noqa: E731
                                       className="btn small")
     return [html.Div(className="row", children=head), *body,
             html.Div(className="row", children=[
                 dcc.RadioItems(id={"type": "choice", **ids}, options=[{"label": a, "value": b} for a, b in options],
-                               value=r.get("label") or None, inline=True, className="label-choice",
+                               value=pick, inline=True, className="label-choice",
                                inputStyle={"marginRight": "6px"}, labelStyle={"marginRight": "18px"})]),
-            _note_box(kind, r[key], r.get("note")),
+            _note_box(kind, r[key], note),
             html.Div(className="row", children=[
                 html.Button("Update label" if r.get("label") else "Confirm", id={"type": "confirm", **ids},
-                            className="btn small primary", disabled=not r.get("label")),
+                            className="btn small primary", disabled=not pick),
                 html.Span(style={"flex": 1}),
                 nav("prev", "« Previous"), nav("skip", "Skip"), nav("next", "Next »")])]
+
+
+def _ai_block(r: dict):
+    """The judge's suggestion and its part-by-part reasoning, for the person to check against the sources."""
+    return html.Div(className="ai-suggest", children=[
+        html.Div([html.B(f"AI suggestion: {r['ai_label'].replace('_', ' ')}"),
+                  html.Span(f"  ·  {r.get('ai_model') or 'judge'}", className="muted")]),
+        html.Details(open=True, children=[html.Summary("AI reasoning, part by part (✓ backed, ✗ not backed)"),
+                                          html.Pre(r.get("ai_reason") or "")]),
+        html.Div(f"AI note: {r['ai_note']}", className="muted") if r.get("ai_note") else None])
 
 
 def _note_box(file: str, row_id: str, note: str | None = None):
@@ -185,27 +217,12 @@ def _note_box(file: str, row_id: str, note: str | None = None):
                   className="note-input")])
 
 
-def _write_rows(path, rows: list[dict]) -> None:
-    fields = list(rows[0].keys()) + ([] if "note" in rows[0] else ["note"])  # older files had no note column
-    with open(path, "w", newline="", encoding="utf-8") as fh:
-        w = csv.DictWriter(fh, fieldnames=fields, restval="")
-        w.writeheader()
-        w.writerows(rows)
-
-
 def _set_label(file: str, row_id: str, value: str, note: str | None = None) -> None:
-    from ...evaluation import clean_note
+    from ...evaluation import clean_note, update_label_row
 
     name, key = ("claims_to_label.csv", "claim_id") if file == "claims" else ("branches_to_label.csv", "node_id")
-    path = _paths()["results"] / name
-    rows = _rows(name, key)
-    for r in rows:
-        if r[key] == row_id:
-            r["label"] = value
-            if note is not None:
-                r["note"] = clean_note(note)
-    if rows:
-        _write_rows(path, rows)
+    fields = {"label": value} if note is None else {"label": value, "note": clean_note(note)}
+    update_label_row(_paths()["results"] / name, key, row_id, fields)
 
 
 def _summary_after_label():
@@ -238,6 +255,9 @@ def layout(_search: str = ""):
             html.H2("Label claims", style={"marginTop": 0}),
             html.P("Groundedness comes from these labels. Supported only if every part of the claim is backed by "
                    "the chunk(s) it cites. Pick a label, add a note if you like, then Confirm.", className="muted"),
+            html.Div(className="row", children=[
+                html.Button("Pre-label with AI (Gemini)", id="ev-prelabel", className="btn small"),
+                html.Span(id="ev-prelabel-msg", className="muted")]),
             html.Div(id="ev-card-claims", children=_card("claims"))]),
         html.Div(className="card", children=[
             html.H2("Label branches", style={"marginTop": 0}),
@@ -279,6 +299,12 @@ def register(app):
 
     for kind in KINDS:
         _register_card(app, kind)
+
+    @app.callback(Output("ev-prelabel-msg", "children"), Output("ev-poll", "interval", allow_duplicate=True),
+                  Input("ev-prelabel", "n_clicks"), prevent_initial_call=True)
+    def prelabel(_n):
+        msg = _start_prelabel()
+        return msg, _poll_ms()
 
     @app.callback(Output({"type": "confirm", "file": MATCH, "id": MATCH}, "disabled"),
                   Input({"type": "choice", "file": MATCH, "id": MATCH}, "value"))

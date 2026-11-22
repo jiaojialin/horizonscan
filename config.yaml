@@ -190,6 +190,13 @@ web:
 paths:
   eval_dir: eval
 
+# The evaluation's AI pre-label judge: Gemini, so Claude does not grade Claude. Tried in order; a model that
+# is unknown to the API or out of quota is skipped for the rest of the batch.
+judge:
+  models: [gemini-4-neon, gemini-4-hydrogen, gemini-4-argon, gemini-3.8-flash]
+  thinking_level: high
+  max_output_tokens: 8192
+
 default_feeds:
   arxiv_categories: [cs.AI, cs.CL, cs.LG, cs.MA]
   arxiv_feed_template: "https://rss.arxiv.org/rss/{category}"
