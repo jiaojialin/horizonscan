@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 
-from dash import ALL, Input, Output, State, ctx, dcc, html, no_update
+from dash import ALL, MATCH, Input, Output, State, ctx, dcc, html, no_update
 
 from ...config import ROOT, data_dir, missing_required_keys
 
@@ -99,7 +99,7 @@ def _label_view():
     shown = [x for x in ([f"{min(5, len(claims))} of {len(claims)} claims"] if claims else [])
              + ([f"{min(3, len(branches))} of {len(branches)} branches"] if branches else [])]
     out = [html.P(f"{len(claims)} claims and {len(branches)} branches still need a label."
-                  + (f" Showing the next {' and '.join(shown)}; each one you label is replaced by the next. The "
+                  + (f" Showing the next {' and '.join(shown)}; pick a label, add a note if you like, then Confirm; the card is replaced by the next. The "
                      "results below update as you go." if shown else ""), className="muted")]
     for r in claims[:5]:
         out.append(html.Div(className="bullet", children=[
@@ -107,25 +107,27 @@ def _label_view():
             html.Details([html.Summary(_cited_title(r)),
                           html.Div(f"Cites: {r['cited']}", className="muted"),
                           *_cited_sources(r["cited_text"])]),
-            _note_box("claims", r["claim_id"], r.get("note")),
-            html.Div(className="row", children=[
-                html.Button("Supported", id={"type": "lab", "file": "claims", "id": r["claim_id"], "v": "supported"},
-                            className="btn small"),
-                html.Button("Not supported", id={"type": "lab", "file": "claims", "id": r["claim_id"], "v": "not_supported"},
-                            className="btn small danger")])]))
+            *_decide("claims", r["claim_id"], r.get("note"),
+                     [("Supported", "supported"), ("Not supported", "not_supported")])]))
     for r in branches[:3]:
         out.append(html.Div(className="bullet", children=[
             html.Div([html.Span(f"branch · depth {r['depth']} · Critic {float(r['critic_total']):.2f}", className="chip")]),
             html.P(r["summary"]),
-            _note_box("branches", r["node_id"], r.get("note")),
-            html.Div(className="row", children=[
-                html.Button("Good branch", id={"type": "lab", "file": "branches", "id": r["node_id"], "v": "good"},
-                            className="btn small"),
-                html.Button("Bad branch", id={"type": "lab", "file": "branches", "id": r["node_id"], "v": "bad"},
-                            className="btn small danger")])]))
+            *_decide("branches", r["node_id"], r.get("note"), [("Good branch", "good"), ("Bad branch", "bad")])]))
     out.append(_labelled_list([r for r in all_claims if r.get("label")],
                               [r for r in all_branches if r.get("label")]))
     return out
+
+
+def _decide(file: str, row_id: str, note: str | None, options: list[tuple[str, str]]) -> list:
+    """Pick a label, optionally type a note, then Confirm (enabled once a label is picked) saves both."""
+    key = {"file": file, "id": row_id}
+    return [html.Div(className="row", children=[
+                dcc.RadioItems(id={"type": "choice", **key}, options=[{"label": a, "value": b} for a, b in options],
+                               value=None, className="seg-radio", inline=True)]),
+            _note_box(file, row_id, note),
+            html.Div(className="row", children=[
+                html.Button("Confirm", id={"type": "confirm", **key}, className="btn small primary", disabled=True)])]
 
 
 def _note_box(file: str, row_id: str, note: str | None = None):
@@ -190,9 +192,9 @@ def _set_label(file: str, row_id: str, value: str, note: str | None = None) -> N
         _write_rows(path, rows)
 
 
-def _note_for(t: dict, note_states: list[dict], notes: list) -> str:
-    """The note typed on the card whose button was clicked."""
-    for st, val in zip(note_states, notes):
+def _value_for(t: dict, states: list[dict], values: list) -> str:
+    """The value (label picked or note typed) on the card whose Confirm was clicked."""
+    for st, val in zip(states, values):
         if st["id"]["file"] == t["file"] and st["id"]["id"] == t["id"]:
             return val or ""
     return ""
@@ -260,16 +262,25 @@ def register(app):
         return _log_tail(), (_summary() if not _running() else no_update), _poll_ms()
 
     @app.callback(Output("ev-labels", "children"), Output("ev-summary", "children", allow_duplicate=True),
-                  Input({"type": "lab", "file": ALL, "id": ALL, "v": ALL}, "n_clicks"),
+                  Input({"type": "confirm", "file": ALL, "id": ALL}, "n_clicks"),
                   Input({"type": "undo", "file": ALL, "id": ALL}, "n_clicks"),
+                  State({"type": "choice", "file": ALL, "id": ALL}, "value"),
                   State({"type": "note", "file": ALL, "id": ALL}, "value"), prevent_initial_call=True)
-    def label(clicks, undos, notes):
+    def label(clicks, undos, choices, notes):
         t = ctx.triggered_id
         if not t or not any(c for c in (undos if t.get("type") == "undo" else clicks) if c):
             return no_update, no_update  # a redraw, not a click
         if t["type"] == "undo":
             _unset_label(t["file"], t["id"])
         else:
-            _set_label(t["file"], t["id"], t["v"], _note_for(t, ctx.states_list[0], notes))
+            choice = _value_for(t, ctx.states_list[0], choices)
+            if not choice:
+                return no_update, no_update  # Confirm is disabled until a label is picked
+            _set_label(t["file"], t["id"], choice, _value_for(t, ctx.states_list[1], notes))
         return _label_view(), _summary_after_label()
+
+    @app.callback(Output({"type": "confirm", "file": MATCH, "id": MATCH}, "disabled"),
+                  Input({"type": "choice", "file": MATCH, "id": MATCH}, "value"))
+    def enable_confirm(choice):
+        return not choice
 

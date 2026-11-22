@@ -80,14 +80,17 @@ def test_no_notes_no_section(res):
     assert "Labeller notes" not in ev.summarise(_results())
 
 
-def test_cards_have_a_note_box_and_the_click_uses_its_own_note(res):
+def test_cards_pick_a_label_then_confirm_with_the_cards_own_note(res):
     ev.write_label_files(CLAIMS, BRANCHES)
     view = str(page._label_view())
-    assert view.count("'type': 'note'") == 3
+    for kind in ("note", "choice", "confirm"):
+        assert view.count(f"'type': '{kind}'") == 3
+    assert "'type': 'lab'" not in view  # no instant label buttons: nothing is saved before Confirm
+    assert view.count("Button(children='Confirm'") == 3 and "disabled=True" in view
     states = [{"id": {"type": "note", "file": "claims", "id": "c1"}},
               {"id": {"type": "note", "file": "claims", "id": "c2"}}]
-    assert page._note_for({"file": "claims", "id": "c2", "v": "supported"}, states, ["a", "b"]) == "b"
-    assert page._note_for({"file": "branches", "id": "n1", "v": "bad"}, states, ["a", "b"]) == ""
+    assert page._value_for({"type": "confirm", "file": "claims", "id": "c2"}, states, ["a", "b"]) == "b"
+    assert page._value_for({"type": "confirm", "file": "branches", "id": "n1"}, states, ["a", "b"]) == ""
 
 
 def test_labelled_list_shows_labels_with_notes_and_undo(res):
