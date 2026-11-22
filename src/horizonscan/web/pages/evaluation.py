@@ -200,9 +200,12 @@ def _card(kind: str, current: str | None = None) -> list:
                               html.Div(f"Cites: {r['cited']}", className="muted"),
                               *_cited_sources(r["cited_text"])])]
     else:
-        body = [html.Div([html.Span(f"{r['topic']} · depth {r['depth']} · Critic {float(r['critic_total']):.2f}",
-                                    className="chip")]),
-                html.P(r["summary"])]
+        body = [html.Div([html.Span(f"{r['topic']} · depth {r['depth']}", className="chip")]),
+                html.P(r["summary"]),
+                # Hidden until asked for, so the person judges the branch before seeing what the Critic thought.
+                html.Details(className="critic-score", key=f"critic-{r[key]}", open=False, children=[
+                    html.Summary("Critic score (show)"),
+                    html.Span(f"{float(r['critic_total']):.2f} (the Critic keeps branches scoring {_critic_threshold():.2f} or more)")])]
     if r.get("ai_label"):
         body.append(_ai_block(r))
     pick = r.get("label") or r.get("ai_label") or None  # the AI's pick is pre-filled until you confirm your own
@@ -221,6 +224,12 @@ def _card(kind: str, current: str | None = None) -> list:
                             className="btn small primary", disabled=not pick),
                 html.Span(style={"flex": 1}),
                 nav("prev", "« Previous"), nav("skip", "Skip"), nav("next", "Next »")])]
+
+
+def _critic_threshold() -> float:
+    from ...config import get_config
+
+    return float(get_config().tot["critic_threshold"])
 
 
 def _ai_block(r: dict):

@@ -81,3 +81,10 @@ def test_no_label_files_yet(res):
     (res["results"] / "claims_to_label.csv").unlink()
     assert "No claims to label yet" in str(page._card("claims"))
     assert page._step("claims", None, "next") is None
+
+
+def test_branch_card_hides_the_critic_score_until_asked(res):
+    card = str(page._card("branches"))
+    assert "Critic 0.80" not in card  # not in the chip any more
+    assert "Summary('Critic score (show)'), Span('0.80 (the Critic keeps branches scoring 0.72 or more)')" in card
+    assert "open=False" in card and "key='critic-n0'" in card  # starts closed on every branch
