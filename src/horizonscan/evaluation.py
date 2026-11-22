@@ -223,8 +223,9 @@ def collect(config: str, profile: Profile, run: Run, storage: Storage, seconds: 
         if config == "A":  # A cites item IDs or URLs from memory; there are no chunks
             chunk_text[c.claim_id] = cited_item_text(c.chunk_ids, items, urls)
         else:  # every cited chunk, so each part of a claim can be checked against its own source
-            chunk_text[c.claim_id] = cited_chunk_text(c.chunk_ids, lambda cid: storage.get(Chunk, cid),
-                                                      missing_note=NOT_IN_RUN)
+            chunk_text[c.claim_id] = cited_chunk_text(
+                c.chunk_ids, lambda cid: storage.get(Chunk, cid), missing_note=NOT_IN_RUN,
+                get_publisher=publisher_of(lambda iid: storage.get(Item, iid)))
     branches = storage.find(Branch, run_id=run.run_id) if config == "C" else []
     return {
         "config": config, "topic": profile.id, "run_id": run.run_id, "status": run.status,
@@ -262,20 +263,55 @@ def _join_sources(pieces: list[tuple[str, str]]) -> str:
     return CITED_SEP.join(f"{h}\n{t.replace(CITED_SEP, '')[:cap]}" for h, t in pieces)
 
 
-def cited_chunk_text(cids: list[str], get_chunk: Callable[[str], Chunk | None], first_text: str = "",
-                     missing_note: str = NOT_IN_SNAPSHOT) -> str:
-    """B and C: every cited chunk, each headed by its ID.
+PUB_SEP = " · "  # between a chunk's ID and its publisher on the piece's first line
+
+
+def _head(cid: str, publisher: str) -> str:
+    publisher = " ".join((publisher or "").split())
+    return f"{cid}{PUB_SEP}{publisher}" if publisher else cid
+
+
+def _split_pieces(text: str, cids: list[str]) -> dict[str, tuple[str, str]]:
+    """A row's saved pieces by chunk ID: (publisher, text). Older rows kept only the first chunk's text, no header."""
+    out = {}
+    for piece in (text or "").split(CITED_SEP):
+        head, _, body = piece.partition("\n")
+        cid, _, pub = head.partition(PUB_SEP)
+        if cid in cids:
+            out[cid] = (pub, body)
+    if not out and (text or "").strip() and cids:
+        out[cids[0]] = ("", text)
+    return out
+
+
+def cited_chunk_text(cids: list[str], get_chunk: Callable[[str], Chunk | None], saved: str = "",
+                     missing_note: str = NOT_IN_SNAPSHOT,
+                     get_publisher: Callable[[Chunk], str] = lambda ch: "") -> str:
+    """B and C: every cited chunk, each headed by its ID and publisher (the writer saw both).
 
     missing_note: what a missing chunk says. collect() reads the run's own storage, where a missing ID was never
-    retrieved (NOT_IN_RUN); a refresh reads the snapshot, which lacks chunks from follow-up searches. first_text
-    stands in for the first chunk when it is missing (older results kept the first chunk's text).
+    retrieved (NOT_IN_RUN); a refresh reads the snapshot, which lacks chunks from follow-up searches, so there a
+    missing chunk keeps the text and publisher already saved for it (saved: the row's current cited text).
     """
+    old = _split_pieces(saved, cids)
     pieces = []
-    for i, cid in enumerate(cids):
+    for cid in cids:
         ch = get_chunk(cid)
-        text = ch.text if ch else (first_text if i == 0 and first_text.strip() else missing_note)
-        pieces.append((cid, text))
+        if ch is not None:
+            pieces.append((_head(cid, get_publisher(ch)), ch.text))
+        elif cid in old and old[cid][1].strip():  # saved text, or the run's own note on why it is missing
+            pieces.append((_head(cid, old[cid][0]), old[cid][1]))
+        else:
+            pieces.append((cid, missing_note))
     return _join_sources(pieces)
+
+
+def publisher_of(get_item: Callable[[str], Item | None]) -> Callable[[Chunk], str]:
+    """A chunk's publisher as the writer saw it: its item's first author (pipeline.py gives chunks the same)."""
+    def pub(ch: Chunk) -> str:
+        it = get_item(ch.item_id)
+        return it.authors[0] if it and it.authors else ""
+    return pub
 
 
 def cited_item_text(cids: list[str], items: dict[str, Item], urls: dict[str, str]) -> str:
@@ -297,14 +333,12 @@ def cited_item_text(cids: list[str], items: dict[str, Item], urls: dict[str, str
 def refresh_cited_text(rows: list[dict]) -> bool:
     """Bring older results up to date from the snapshot. Returns whether any row changed.
 
-    A's text comes only from the snapshot's items, so it is rebuilt every time (older results cut it at 1,500
-    characters). B and C rows that kept only the first chunk's text get every cited chunk.
+    A's text comes only from the snapshot's items. B and C get every cited chunk, each headed by its ID and
+    publisher (older results kept only the first chunk, then IDs without publishers). A chunk the snapshot lacks
+    (from a follow-up search) keeps the text and publisher already saved for it. Rebuilding is cheap, so every
+    cited row is checked; results.json is rewritten only when a row actually changes.
     """
-    def old_bc(r):
-        cids = r["cited"].split(";")
-        return r["config"] != "A" and not (r.get("cited_text") or "").startswith(f"{cids[0]}\n")
-
-    todo = [r for r in rows if (r.get("cited") or "").strip() and (r["config"] == "A" or old_bc(r))]
+    todo = [r for r in rows if (r.get("cited") or "").strip()]
     path = paths()["snapshot"] / "horizonscan.sqlite"
     if not todo or not path.exists():
         return False
@@ -318,7 +352,8 @@ def refresh_cited_text(rows: list[dict]) -> bool:
             if r["config"] == "A":
                 text = cited_item_text(cids, items, urls)
             else:
-                text = cited_chunk_text(cids, lambda cid: snap.get(Chunk, cid), r.get("cited_text") or "")
+                text = cited_chunk_text(cids, lambda cid: snap.get(Chunk, cid), r.get("cited_text") or "",
+                                        get_publisher=publisher_of(items.get))
             if text != r.get("cited_text"):
                 r["cited_text"], changed = text, True
     finally:
