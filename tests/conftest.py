@@ -35,11 +35,13 @@ def isolated(tmp_path, monkeypatch):
     config.reset_secrets()
     config.reload_config()
     storage.set_storage(storage.Storage(tmp_path / "data" / "test.sqlite"))
-    store_mod.set_store(store_mod.VectorStore(tmp_path / "data" / "chroma"))
+    vstore = store_mod.VectorStore(tmp_path / "data" / "chroma")
+    store_mod.set_store(vstore)
     embeddings.set_embedder(embeddings.Embedder(mode="fake", backend=embeddings.hashing_embed))
     yield tmp_path
     storage.set_storage(None)
     store_mod.set_store(None)
+    vstore.close()  # an open client keeps its threads; ~290 of them reach macOS's 4,096-thread limit and hang
     embeddings.set_embedder(None)
     llm.set_llm(None)
     config.reset_secrets()

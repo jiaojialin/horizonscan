@@ -38,6 +38,10 @@ class VectorStore:
             cfg["collection"], metadata={"hnsw:space": cfg["distance"]}
         )
 
+    def close(self) -> None:
+        """Stop the client's database threads (about 13 per client in chromadb 1.5). Safe to call twice."""
+        self.client.close()
+
     # ------------------------------------------------------------ writes (worker only)
 
     def add(self, chunks: list[Chunk], vectors: np.ndarray, profile_id: str, citable: dict[str, bool]) -> None:
