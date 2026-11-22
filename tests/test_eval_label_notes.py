@@ -137,3 +137,9 @@ def test_a_noted_row_past_the_sample_survives_undo_and_recompute(res):
     ev.write_label_files(claims, [])
     after = _csv(res, "claims_to_label.csv")
     assert len(rows) == 10 and after["c9"]["note"] == "keep me" and after["c9"]["label"] == ""
+
+
+def test_label_choice_is_plain_radio_buttons_not_a_segmented_control(res):
+    ev.write_label_files(CLAIMS, BRANCHES)
+    view = str(page._label_view())
+    assert "RadioItems(" in view and "seg-radio" not in view  # seg-radio hides the circles: looks like buttons

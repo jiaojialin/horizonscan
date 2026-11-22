@@ -124,7 +124,8 @@ def _decide(file: str, row_id: str, note: str | None, options: list[tuple[str, s
     key = {"file": file, "id": row_id}
     return [html.Div(className="row", children=[
                 dcc.RadioItems(id={"type": "choice", **key}, options=[{"label": a, "value": b} for a, b in options],
-                               value=None, className="seg-radio", inline=True)]),
+                               value=None, inline=True, className="label-choice",
+                               inputStyle={"marginRight": "6px"}, labelStyle={"marginRight": "18px"})]),
             _note_box(file, row_id, note),
             html.Div(className="row", children=[
                 html.Button("Confirm", id={"type": "confirm", **key}, className="btn small primary", disabled=True)])]
