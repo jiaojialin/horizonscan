@@ -80,42 +80,6 @@ def test_no_notes_no_section(res):
     assert "Labeller notes" not in ev.summarise(_results())
 
 
-def test_cards_pick_a_label_then_confirm_with_the_cards_own_note(res):
-    ev.write_label_files(CLAIMS, BRANCHES)
-    view = str(page._label_view())
-    for kind in ("note", "choice", "confirm"):
-        assert view.count(f"'type': '{kind}'") == 3
-    assert "'type': 'lab'" not in view  # no instant label buttons: nothing is saved before Confirm
-    assert view.count("Button(children='Confirm'") == 3 and "disabled=True" in view
-    states = [{"id": {"type": "note", "file": "claims", "id": "c1"}},
-              {"id": {"type": "note", "file": "claims", "id": "c2"}}]
-    assert page._value_for({"type": "confirm", "file": "claims", "id": "c2"}, states, ["a", "b"]) == "b"
-    assert page._value_for({"type": "confirm", "file": "branches", "id": "n1"}, states, ["a", "b"]) == ""
-
-
-def test_labelled_list_shows_labels_with_notes_and_undo(res):
-    ev.write_label_files(CLAIMS, BRANCHES)
-    assert "Labelled so far" not in str(page._label_view())
-    page._set_label("claims", "c2", "not_supported", "number not in chunk")
-    view = str(page._label_view())
-    assert "Labelled so far (1 claims, 0 branches)" in view
-    assert "Note: number not in chunk" in view and "'type': 'undo'" in view
-
-
-def test_undo_clears_the_label_keeps_the_note_and_shows_the_card_first(res):
-    ev.write_label_files(CLAIMS, BRANCHES)
-    page._set_label("claims", "c2", "not_supported", "number not in chunk")
-    page._unset_label("claims", "c2")
-    rows = list(_csv(res, "claims_to_label.csv").values())
-    assert [r["claim_id"] for r in rows] == ["c2", "c1"]
-    assert (rows[0]["label"], rows[0]["note"]) == ("", "number not in chunk")
-    view = str(page._label_view())
-    assert view.index("Another claim") < view.index("Five *compact*")  # back at the top of the queue
-    assert "value='number not in chunk'" in view  # its note box is filled in
-    page._unset_label("claims", "missing")  # an unknown ID changes nothing
-    assert [r["claim_id"] for r in _csv(res, "claims_to_label.csv").values()] == ["c2", "c1"]
-
-
 def test_summary_keeps_each_note_on_one_list_line(res):
     claims = [dict(CLAIMS[0], claim="Line one\n\n---\n~~struck~~ line")]
     ev.write_label_files(claims, [])
@@ -125,21 +89,11 @@ def test_summary_keeps_each_note_on_one_list_line(res):
     assert "Line one --- \\~\\~struck\\~\\~ line — n" in ev.summarise(results)
 
 
-def test_a_noted_row_past_the_sample_survives_undo_and_recompute(res):
+def test_a_noted_unlabelled_row_past_the_sample_survives_recompute(res):
     claims = [{"config": "B", "topic": "fm", "claim_id": f"c{i}", "claim": f"claim {i}", "cited": "k",
                "cited_text": "t"} for i in range(12)]
     ev.write_label_files(claims, [])
-    rows = list(_csv(res, "claims_to_label.csv").values())
-    # a row labelled when it was in the sample, now 11th after an earlier claim was inserted
-    claims.insert(0, dict(claims[0], claim_id="new"))
-    page._set_label("claims", "c9", "supported", "keep me")
-    page._unset_label("claims", "c9")
+    page._set_label("claims", "c9", "", "keep me")  # a note typed, label cleared
+    claims.insert(0, dict(claims[0], claim_id="new"))  # c9 is now 11th, past the 10-per-digest sample
     ev.write_label_files(claims, [])
-    after = _csv(res, "claims_to_label.csv")
-    assert len(rows) == 10 and after["c9"]["note"] == "keep me" and after["c9"]["label"] == ""
-
-
-def test_label_choice_is_plain_radio_buttons_not_a_segmented_control(res):
-    ev.write_label_files(CLAIMS, BRANCHES)
-    view = str(page._label_view())
-    assert "RadioItems(" in view and "seg-radio" not in view  # seg-radio hides the circles: looks like buttons
+    assert _csv(res, "claims_to_label.csv")["c9"]["note"] == "keep me"

@@ -372,8 +372,3 @@ table.t tr.run-panel-row > td { padding: 0 0 14px; }
 .note-row { margin: 6px 0; flex-wrap: nowrap; }
 .note-row label { white-space: nowrap; font-size: .85rem; }
 html body .note-row .note-input { flex: 1; min-width: 0; }
-.labelled { margin-top: 12px; }
-.labelled > summary { cursor: pointer; color: var(--muted); }
-.labelled-row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding: 6px 0;
-  border-bottom: 1px solid var(--line); font-size: .85rem; }
-.labelled-text { flex: 1; min-width: 12rem; }

@@ -92,43 +92,89 @@ def _cited_sources(text: str) -> list:
     return out
 
 
-def _label_view():
-    all_claims, all_branches = _rows("claims_to_label.csv", "claim_id"), _rows("branches_to_label.csv", "node_id")
-    claims = [r for r in all_claims if not r.get("label")]
-    branches = [r for r in all_branches if not r.get("label")]
-    shown = [x for x in ([f"{min(5, len(claims))} of {len(claims)} claims"] if claims else [])
-             + ([f"{min(3, len(branches))} of {len(branches)} branches"] if branches else [])]
-    out = [html.P(f"{len(claims)} claims and {len(branches)} branches still need a label."
-                  + (f" Showing the next {' and '.join(shown)}; pick a label, add a note if you like, then Confirm; the card is replaced by the next. The "
-                     "results below update as you go." if shown else ""), className="muted")]
-    for r in claims[:5]:
-        out.append(html.Div(className="bullet", children=[
-            html.Div([html.Span(f"{r['config']} · {r['topic']}", className="chip"), html.B(r["claim"])]),
-            html.Details([html.Summary(_cited_title(r)),
-                          html.Div(f"Cites: {r['cited']}", className="muted"),
-                          *_cited_sources(r["cited_text"])]),
-            *_decide("claims", r["claim_id"], r.get("note"),
-                     [("Supported", "supported"), ("Not supported", "not_supported")])]))
-    for r in branches[:3]:
-        out.append(html.Div(className="bullet", children=[
-            html.Div([html.Span(f"branch · depth {r['depth']} · Critic {float(r['critic_total']):.2f}", className="chip")]),
-            html.P(r["summary"]),
-            *_decide("branches", r["node_id"], r.get("note"), [("Good branch", "good"), ("Bad branch", "bad")])]))
-    out.append(_labelled_list([r for r in all_claims if r.get("label")],
-                              [r for r in all_branches if r.get("label")]))
-    return out
+KINDS = {  # what each labelling card shows: its file, row key, choices and noun
+    "claims": ("claims_to_label.csv", "claim_id", [("Supported", "supported"), ("Not supported", "not_supported")],
+               "Claim"),
+    "branches": ("branches_to_label.csv", "node_id", [("Good branch", "good"), ("Bad branch", "bad")], "Branch"),
+}
 
 
-def _decide(file: str, row_id: str, note: str | None, options: list[tuple[str, str]]) -> list:
-    """Pick a label, optionally type a note, then Confirm (enabled once a label is picked) saves both."""
-    key = {"file": file, "id": row_id}
-    return [html.Div(className="row", children=[
-                dcc.RadioItems(id={"type": "choice", **key}, options=[{"label": a, "value": b} for a, b in options],
-                               value=None, inline=True, className="label-choice",
-                               inputStyle={"marginRight": "6px"}, labelStyle={"marginRight": "18px"})]),
-            _note_box(file, row_id, note),
+def _index(rows: list[dict], key: str, current: str | None) -> int:
+    """Where the card is: the row it showed last, else the first one still unlabelled, else the first."""
+    ids = [r[key] for r in rows]
+    if current in ids:
+        return ids.index(current)
+    return next((i for i, r in enumerate(rows) if not r.get("label")), 0)
+
+
+def _next_unlabelled(rows: list[dict], i: int) -> int | None:
+    """The next unlabelled row after i, wrapping round; None when every other row is labelled."""
+    n = len(rows)
+    return next(((i + k) % n for k in range(1, n) if not rows[(i + k) % n].get("label")), None)
+
+
+def _step(kind: str, current: str | None, action: str, choice: str | None = None, note: str | None = None) -> str | None:
+    """Apply a card action and return the row ID to show next.
+
+    prev / next: one row back or on, through every row, labelled or not. skip: the next unlabelled row,
+    saving nothing. confirm: save the label and note, then the next unlabelled row (or stay, if none is left).
+    """
+    name, key, _, _ = KINDS[kind]
+    rows = _rows(name, key)
+    if not rows:
+        return None
+    i = _index(rows, key, current)
+    if action == "confirm" and choice:
+        _set_label(kind, rows[i][key], choice, note or "")
+        rows = _rows(name, key)
+        j = _next_unlabelled(rows, i)
+        i = i if j is None else j
+    elif action == "skip":
+        j = _next_unlabelled(rows, i)
+        i = min(i + 1, len(rows) - 1) if j is None else j
+    elif action == "prev":
+        i = max(i - 1, 0)
+    elif action == "next":
+        i = min(i + 1, len(rows) - 1)
+    return rows[i][key]
+
+
+def _card(kind: str, current: str | None = None) -> list:
+    """One item to label, with its position, the label choice, a note, Confirm and « Previous / Skip / Next »."""
+    name, key, options, noun = KINDS[kind]
+    rows = _rows(name, key)
+    if not rows:
+        return [html.P(f"No {noun.lower()}s to label yet. Run an evaluation first.", className="muted")]
+    i = _index(rows, key, current)
+    r = rows[i]
+    done = sum(1 for x in rows if x.get("label"))
+    head = [html.Span(f"{noun} {i + 1} of {len(rows)}", className="chip"),
+            html.Span(f"{done} labelled, {len(rows) - done} to go", className="muted")]
+    if r.get("label"):
+        head.append(html.Span(f"Your label: {r['label'].replace('_', ' ')}", className="chip"))
+    if kind == "claims":
+        body = [html.Div([html.Span(f"{r['config']} · {r['topic']}", className="chip"), html.B(r["claim"])]),
+                html.Details([html.Summary(_cited_title(r)),
+                              html.Div(f"Cites: {r['cited']}", className="muted"),
+                              *_cited_sources(r["cited_text"])])]
+    else:
+        body = [html.Div([html.Span(f"{r['topic']} · depth {r['depth']} · Critic {float(r['critic_total']):.2f}",
+                                    className="chip")]),
+                html.P(r["summary"])]
+    ids = {"file": kind, "id": r[key]}
+    nav = lambda d, text: html.Button(text, id={"type": "nav", "file": kind, "dir": d},  # noqa: E731
+                                      className="btn small")
+    return [html.Div(className="row", children=head), *body,
             html.Div(className="row", children=[
-                html.Button("Confirm", id={"type": "confirm", **key}, className="btn small primary", disabled=True)])]
+                dcc.RadioItems(id={"type": "choice", **ids}, options=[{"label": a, "value": b} for a, b in options],
+                               value=r.get("label") or None, inline=True, className="label-choice",
+                               inputStyle={"marginRight": "6px"}, labelStyle={"marginRight": "18px"})]),
+            _note_box(kind, r[key], r.get("note")),
+            html.Div(className="row", children=[
+                html.Button("Update label" if r.get("label") else "Confirm", id={"type": "confirm", **ids},
+                            className="btn small primary", disabled=not r.get("label")),
+                html.Span(style={"flex": 1}),
+                nav("prev", "« Previous"), nav("skip", "Skip"), nav("next", "Next »")])]
 
 
 def _note_box(file: str, row_id: str, note: str | None = None):
@@ -137,37 +183,6 @@ def _note_box(file: str, row_id: str, note: str | None = None):
         dcc.Input(id={"type": "note", "file": file, "id": row_id}, type="text", value=note or "", debounce=False,
                   maxLength=500, placeholder="Why this label? Saved with it, listed under the results.",
                   className="note-input")])
-
-
-def _labelled_list(claims: list[dict], branches: list[dict]):
-    """What you have labelled so far, each with its note and an Undo that puts the card back at the top."""
-    if not claims and not branches:
-        return None
-    items = []
-    for file, rows, key in (("claims", claims, "claim_id"), ("branches", branches, "node_id")):
-        for r in rows:
-            what = (f"{r['config']} · {r['topic']}", r["claim"]) if file == "claims" else \
-                (f"branch · {r['topic']} · depth {r['depth']}", r["summary"])
-            items.append(html.Div(className="labelled-row", children=[
-                html.Span(what[0], className="chip"),
-                html.B(r["label"].replace("_", " ")),
-                html.Span(what[1][:140] + ("…" if len(what[1]) > 140 else ""), className="labelled-text"),
-                html.Span(f"Note: {r['note']}", className="muted") if r.get("note") else None,
-                html.Button("Undo", id={"type": "undo", "file": file, "id": r[key]}, className="linkbtn")]))
-    return html.Details(className="labelled", children=[
-        html.Summary(f"Labelled so far ({len(claims)} claims, {len(branches)} branches)"), *items])
-
-
-def _unset_label(file: str, row_id: str) -> None:
-    """Clear a label (the note stays) and move the row to the top, so its card is shown next."""
-    name, key = ("claims_to_label.csv", "claim_id") if file == "claims" else ("branches_to_label.csv", "node_id")
-    rows = _rows(name, key)
-    hit = [r for r in rows if r[key] == row_id]
-    if not hit:
-        return
-    hit[0]["label"] = ""
-    rows = hit + [r for r in rows if r[key] != row_id]
-    _write_rows(_paths()["results"] / name, rows)
 
 
 def _write_rows(path, rows: list[dict]) -> None:
@@ -191,14 +206,6 @@ def _set_label(file: str, row_id: str, value: str, note: str | None = None) -> N
                 r["note"] = clean_note(note)
     if rows:
         _write_rows(path, rows)
-
-
-def _value_for(t: dict, states: list[dict], values: list) -> str:
-    """The value (label picked or note typed) on the card whose Confirm was clicked."""
-    for st, val in zip(states, values):
-        if st["id"]["file"] == t["file"] and st["id"]["id"] == t["id"]:
-            return val or ""
-    return ""
 
 
 def _summary_after_label():
@@ -226,10 +233,18 @@ def layout(_search: str = ""):
             html.Button("Recompute results", id="ev-recompute", className="btn"),
             html.Span(id="ev-msg", className="muted")]),
         html.Pre(id="ev-log", children=_log_tail(), style={"maxHeight": "220px", "overflowY": "auto", "marginTop": "10px"}),
-        html.Div(className="card", children=[html.H2("Label claims and branches", style={"marginTop": 0}),
-                                             html.P("Groundedness and Critic calibration come from your labels.",
-                                                    className="muted"),
-                                             html.Div(id="ev-labels", children=_label_view())]),
+        dcc.Store(id="ev-pos-claims"), dcc.Store(id="ev-pos-branches"),
+        html.Div(className="card", children=[
+            html.H2("Label claims", style={"marginTop": 0}),
+            html.P("Groundedness comes from these labels. Supported only if every part of the claim is backed by "
+                   "the chunk(s) it cites. Pick a label, add a note if you like, then Confirm.", className="muted"),
+            html.Div(id="ev-card-claims", children=_card("claims"))]),
+        html.Div(className="card", children=[
+            html.H2("Label branches", style={"marginTop": 0}),
+            html.P("Critic calibration comes from these labels. A branch is one candidate outline (depth 1), mapping "
+                   "(2) or draft (3) from C's Tree-of-Thought. Judge it before looking at its Critic score.",
+                   className="muted"),
+            html.Div(id="ev-card-branches", children=_card("branches"))]),
         html.Div(className="card", id="ev-summary", children=_summary()),
     ])
 
@@ -262,26 +277,30 @@ def register(app):
     def poll(_n):
         return _log_tail(), (_summary() if not _running() else no_update), _poll_ms()
 
-    @app.callback(Output("ev-labels", "children"), Output("ev-summary", "children", allow_duplicate=True),
-                  Input({"type": "confirm", "file": ALL, "id": ALL}, "n_clicks"),
-                  Input({"type": "undo", "file": ALL, "id": ALL}, "n_clicks"),
-                  State({"type": "choice", "file": ALL, "id": ALL}, "value"),
-                  State({"type": "note", "file": ALL, "id": ALL}, "value"), prevent_initial_call=True)
-    def label(clicks, undos, choices, notes):
-        t = ctx.triggered_id
-        if not t or not any(c for c in (undos if t.get("type") == "undo" else clicks) if c):
-            return no_update, no_update  # a redraw, not a click
-        if t["type"] == "undo":
-            _unset_label(t["file"], t["id"])
-        else:
-            choice = _value_for(t, ctx.states_list[0], choices)
-            if not choice:
-                return no_update, no_update  # Confirm is disabled until a label is picked
-            _set_label(t["file"], t["id"], choice, _value_for(t, ctx.states_list[1], notes))
-        return _label_view(), _summary_after_label()
+    for kind in KINDS:
+        _register_card(app, kind)
 
     @app.callback(Output({"type": "confirm", "file": MATCH, "id": MATCH}, "disabled"),
                   Input({"type": "choice", "file": MATCH, "id": MATCH}, "value"))
     def enable_confirm(choice):
         return not choice
 
+
+def _register_card(app, kind: str) -> None:
+    @app.callback(Output(f"ev-card-{kind}", "children"), Output(f"ev-pos-{kind}", "data"),
+                  Output("ev-summary", "children", allow_duplicate=True),
+                  Input({"type": "nav", "file": kind, "dir": ALL}, "n_clicks"),
+                  Input({"type": "confirm", "file": kind, "id": ALL}, "n_clicks"),
+                  State({"type": "choice", "file": kind, "id": ALL}, "value"),
+                  State({"type": "note", "file": kind, "id": ALL}, "value"),
+                  State(f"ev-pos-{kind}", "data"), prevent_initial_call=True)
+    def act(_navs, _confirms, choices, notes, pos):
+        t = ctx.triggered_id
+        if not t or not (ctx.triggered and ctx.triggered[0]["value"]):
+            return no_update, no_update, no_update  # a redraw, not a click
+        action = t.get("dir") or "confirm"
+        choice = (choices or [None])[0] if action == "confirm" else None
+        if action == "confirm" and not choice:
+            return no_update, no_update, no_update  # Confirm is disabled until a label is picked
+        new = _step(kind, pos, action, choice, (notes or [""])[0])
+        return _card(kind, new), new, (_summary_after_label() if action == "confirm" else no_update)

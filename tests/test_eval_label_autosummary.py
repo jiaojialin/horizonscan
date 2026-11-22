@@ -37,8 +37,8 @@ def _results(rows):
 
 def test_label_card_says_how_many_it_shows(res):
     ev.write_label_files(_claims(12), [])  # 10 per digest go to the file
-    text = str(page._label_view())
-    assert "10 claims and 0 branches still need a label" in text and "Showing the next 5 of 10 claims" in text
+    text = str(page._card("claims"))
+    assert "Claim 1 of 10" in text and "0 labelled, 10 to go" in text
 
 
 def test_a_label_click_updates_the_results(res):
