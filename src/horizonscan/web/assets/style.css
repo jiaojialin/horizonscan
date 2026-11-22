@@ -374,3 +374,5 @@ table.t tr.run-panel-row > td { padding: 0 0 14px; }
 html body .note-row .note-input { flex: 1; min-width: 0; }
 .ai-suggest { margin: 8px 0; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 8px; background: var(--chip); }
 .ai-suggest pre { margin: 6px 0 0; }
+.critic-score { margin: 4px 0 8px; font-size: .85rem; }
+.critic-score > summary { cursor: pointer; color: var(--muted); }
