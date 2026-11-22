@@ -10,7 +10,9 @@ from dash import ALL, MATCH, Input, Output, State, ctx, dcc, html, no_update
 from ...config import ROOT, data_dir, missing_required_keys
 
 LOG = "eval.log"
+PRELABEL_LOG = "prelabel.log"  # the AI pre-label job's own log, shown under its button
 _proc: subprocess.Popen | None = None  # the evaluation process this web app started
+_prelabel_proc: subprocess.Popen | None = None  # the AI pre-label process
 
 
 def _paths():
@@ -20,57 +22,79 @@ def _paths():
 
 
 def _running() -> bool:
+    """An evaluation is running (its results are being rewritten)."""
     return _proc is not None and _proc.poll() is None
+
+
+def _prelabel_running() -> bool:
+    return _prelabel_proc is not None and _prelabel_proc.poll() is None
+
+
+def _busy() -> bool:
+    """One job at a time: an evaluation rebuilds the label files the pre-label job writes."""
+    return _running() or _prelabel_running()
 
 
 def _poll_ms() -> int:
     from .runs import poll_ms
 
-    return max(4000, poll_ms(True)) if _running() else poll_ms(False)
+    return max(4000, poll_ms(True)) if _busy() else poll_ms(False)
 
 
-def _spawn(args: list[str]) -> None:
-    global _proc
-    log = open(data_dir() / LOG, "w")
-    _proc = subprocess.Popen([sys.executable, "-m", "horizonscan.cli", *args], cwd=str(ROOT), stdout=log,
-                             stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+def _spawn(args: list[str], log_name: str = LOG) -> subprocess.Popen:
+    log = open(data_dir() / log_name, "w")
+    proc = subprocess.Popen([sys.executable, "-m", "horizonscan.cli", *args], cwd=str(ROOT), stdout=log,
+                            stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})
     log.close()  # the child keeps its own handle
+    return proc
 
 
 def _start_prelabel() -> str:
     from ...config import get_secret
 
+    global _prelabel_proc
+    if _prelabel_running():
+        return "AI pre-label is already running."
     if _running():
-        return "An evaluation or AI pre-label job is already running."
+        return "An evaluation is running; start AI pre-label when it finishes."
     if not get_secret("GEMINI_API_KEY"):
         return "Set the Gemini API key on the Settings page first."
     if not (_paths()["results"] / "claims_to_label.csv").exists():
         return "There are no claims to label yet. Run the evaluation first."
-    _spawn(["eval", "--prelabel"])
-    return ("AI pre-label started (Gemini). Progress shows in the log above; suggestions appear on each claim as "
-            "you move through the cards. Claims you have already labelled are left alone.")
+    _prelabel_proc = _spawn(["eval", "--prelabel"], PRELABEL_LOG)
+    return ("AI pre-label started (Gemini). Suggestions appear on each claim as you move through the cards; "
+            "claims you have already labelled are left alone.")
 
 
 def _start(replay: bool) -> str:
+    global _proc
     if _running():
-        return "An evaluation or AI pre-label job is already running."
+        return "An evaluation is already running."
+    if _prelabel_running():
+        return "AI pre-label is running; start the evaluation when it finishes."
     if not replay and missing_required_keys():
         return f"Set these keys on the Settings page first: {', '.join(missing_required_keys())}."
     if replay and not (_paths()["snapshot"] / "manifest.json").exists():
         return "There is no recorded evaluation to replay yet. Run the evaluation once with keys."
-    _spawn(["eval", "--faults"] + (["--replay"] if replay else []))
+    _proc = _spawn(["eval", "--faults"] + (["--replay"] if replay else []))
     return ("Replay started: it reruns the recorded evaluation from the snapshot." if replay else
             "Evaluation started. It harvests the four topics once, then runs A, B and C and the fault tests. "
             "This takes a while.")
 
 
-def _log_tail() -> str:
-    path = data_dir() / LOG
+def _log_tail(name: str = LOG, n: int = 25) -> str:
+    path = data_dir() / name
     if not path.exists():
         return ""
     lines = [l for l in path.read_text(errors="replace").splitlines() if " horizonscan" in l or "Error" in l
              or "Traceback" in l]
-    return "\n".join(lines[-25:])
+    return "\n".join(lines[-n:])
+
+
+def _prelabel_log() -> tuple[str, dict]:
+    """The pre-label job's status lines, and the box's style (hidden until the job has written something)."""
+    text = _log_tail(PRELABEL_LOG, 8)
+    return text, {"maxHeight": "160px", "overflowY": "auto", "marginTop": "6px", "display": "block" if text else "none"}
 
 
 def _summary():
@@ -258,6 +282,7 @@ def layout(_search: str = ""):
             html.Div(className="row", children=[
                 html.Button("Pre-label with AI (Gemini)", id="ev-prelabel", className="btn small"),
                 html.Span(id="ev-prelabel-msg", className="muted")]),
+            html.Pre(id="ev-prelabel-log", children=_prelabel_log()[0], style=_prelabel_log()[1]),
             html.Div(id="ev-card-claims", children=_card("claims"))]),
         html.Div(className="card", children=[
             html.H2("Label branches", style={"marginTop": 0}),
@@ -293,9 +318,10 @@ def register(app):
         return _start(replay=ctx.triggered_id == "ev-replay"), no_update, _poll_ms()  # started: refresh fast
 
     @app.callback(Output("ev-log", "children"), Output("ev-summary", "children", allow_duplicate=True),
-                  Output("ev-poll", "interval"), Input("ev-poll", "n_intervals"), prevent_initial_call=True)
+                  Output("ev-poll", "interval"), Output("ev-prelabel-log", "children"),
+                  Output("ev-prelabel-log", "style"), Input("ev-poll", "n_intervals"), prevent_initial_call=True)
     def poll(_n):
-        return _log_tail(), (_summary() if not _running() else no_update), _poll_ms()
+        return (_log_tail(), (_summary() if not _running() else no_update), _poll_ms(), *_prelabel_log())
 
     for kind in KINDS:
         _register_card(app, kind)
