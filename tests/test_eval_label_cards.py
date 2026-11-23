@@ -32,6 +32,7 @@ def test_each_card_shows_one_item_with_its_position(res):
     assert "Claim 1 of 4" in claims and "0 labelled, 4 to go" in claims and "claim 0" in claims
     assert "claim 1" not in claims and "branch 0" not in claims
     assert "Branch 1 of 2" in branches and "branch 0" in branches and "claim 0" not in branches
+    assert "fm · depth 1: outline" in branches  # the node's kind, not just its depth
     for text in ("« Previous", "Skip", "Next »", "Confirm", "RadioItems("):
         assert text in claims
     assert "seg-radio" not in claims  # plain radio buttons, not the segmented look
@@ -88,3 +89,8 @@ def test_branch_card_hides_the_critic_score_until_asked(res):
     assert "Critic 0.80" not in card  # not in the chip any more
     assert "Summary('Critic score (show)'), Span('0.80 (the Critic keeps branches scoring 0.72 or more)')" in card
     assert "open=False" in card and "key='critic-n0'" in card  # starts closed on every branch
+
+
+def test_a_branch_card_names_what_kind_of_node_it_is():
+    assert [page._node_kind(d) for d in (1, "2", 3, "", None, 7)] == [
+        "outline", "evidence mapping", "draft", "branch", "branch", "branch"]

@@ -177,6 +177,17 @@ def _step(kind: str, current: str | None, action: str, choice: str | None = None
     return rows[i][key]
 
 
+NODE_KINDS = {1: "outline", 2: "evidence mapping", 3: "draft"}
+
+
+def _node_kind(depth) -> str:
+    """What a ToT node is at its depth, as the Critic was told when it scored it."""
+    try:
+        return NODE_KINDS.get(int(depth), "branch")
+    except (TypeError, ValueError):
+        return "branch"
+
+
 def _card(kind: str, current: str | None = None) -> list:
     """One item to label, with its position, the label choice, a note, Confirm and « Previous / Skip / Next »."""
     name, key, options, noun = KINDS[kind]
@@ -200,7 +211,7 @@ def _card(kind: str, current: str | None = None) -> list:
                               html.Div(f"Cites: {r['cited']}", className="muted"),
                               *_cited_sources(r["cited_text"])])]
     else:
-        body = [html.Div([html.Span(f"{r['topic']} · depth {r['depth']}", className="chip")]),
+        body = [html.Div([html.Span(f"{r['topic']} · depth {r['depth']}: {_node_kind(r['depth'])}", className="chip")]),
                 html.P(r["summary"]),
                 # Hidden until asked for, so the person judges the branch before seeing what the Critic thought.
                 html.Details(className="critic-score", key=f"critic-{r[key]}", open=False, children=[
