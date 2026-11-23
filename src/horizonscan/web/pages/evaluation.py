@@ -306,8 +306,8 @@ def layout(_search: str = ""):
             html.Div(id="ev-card-claims", children=_card("claims"))]),
         html.Div(className="card", children=[
             html.H2("Label branches", style={"marginTop": 0}),
-            html.P("Critic calibration comes from these labels. A branch is one candidate outline (depth 1), mapping "
-                   "(2) or draft (3) from C's Tree-of-Thought. Judge it before looking at its Critic score.",
+            html.P("Critic calibration comes from these labels. A branch is one candidate outline (depth 1), evidence "
+                   "mapping (depth 2) or draft (depth 3) from C's Tree-of-Thought. Judge it before looking at its Critic score.",
                    className="muted"),
             html.Div(id="ev-card-branches", children=_card("branches"))]),
         html.Div(className="card", id="ev-summary", children=_summary()),
