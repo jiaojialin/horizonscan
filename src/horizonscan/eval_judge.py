@@ -92,15 +92,20 @@ class GeminiJudge:
         self.models = list(models or cfg.get("models") or ["gemini-4-argon"])
         self.thinking = str(cfg.get("thinking_level", "high")).upper()
         self.max_tokens = int(cfg.get("max_output_tokens", 8192))
+        self.timeout = float(cfg.get("timeout_seconds", 180))
         self.sleep = sleep
         self.dead: set[str] = set()
+        self.empty: dict[str, int] = {}  # empty answers in a row, per model
         if client is None:
             from google import genai
+            from google.genai import types
 
             key = get_secret("GEMINI_API_KEY")
             if not key:
                 raise JudgeUnavailable("GEMINI_API_KEY is not set. Paste it on the Settings page.")
-            client = genai.Client(api_key=key)
+            # A call that hangs (seen: 10 minutes, then "connection reset") fails after the timeout and the
+            # claim moves on to the next model, instead of stalling the batch. The SDK takes milliseconds.
+            client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=int(self.timeout * 1000)))
         self.client = client
 
     def _config(self):
@@ -118,7 +123,12 @@ class GeminiJudge:
             for attempt in range(4):
                 try:
                     resp = self.client.models.generate_content(model=model, contents=prompt, config=self._config())
-                    return verdict(json.loads(resp.text or ""), model)
+                    if not (resp.text or "").strip():
+                        self._empty_answer(model, resp)
+                        break  # asking the same model again just waits as long for nothing: try the next one
+                    out = verdict(json.loads(resp.text), model)
+                    self.empty.pop(model, None)
+                    return out
                 except (ValueError, json.JSONDecodeError) as exc:  # a malformed answer: ask again, then move on
                     log.warning("AI judge %s gave an unusable answer: %s", model, str(exc)[:200])
                     if attempt >= 1:
@@ -145,6 +155,28 @@ class GeminiJudge:
         if all(m in self.dead for m in self.models):
             raise JudgeUnavailable("No judge model is available: " + ", ".join(self.models))
         raise RuntimeError("the AI judge could not label this claim")
+
+    def _empty_answer(self, model: str, resp: Any) -> None:
+        """An empty answer, usually the thinking using up the output tokens. Twice in a row: skip the model."""
+        reason = _finish_reason(resp)
+        self.empty[model] = self.empty.get(model, 0) + 1
+        if self.empty[model] >= EMPTY_LIMIT:
+            self.dead.add(model)
+            log.warning("AI judge %s gave %d empty answers in a row (%s); skipping it for the rest of the batch",
+                        model, self.empty[model], reason)
+        else:
+            log.warning("AI judge %s gave an empty answer (%s); trying the next model", model, reason)
+
+
+EMPTY_LIMIT = 2
+
+
+def _finish_reason(resp: Any) -> str:
+    try:
+        r = resp.candidates[0].finish_reason
+        return str(getattr(r, "value", r) or "no reason given")
+    except (AttributeError, IndexError, TypeError):
+        return "no reason given"
 
 
 def _key_rejected(msg: str) -> bool:

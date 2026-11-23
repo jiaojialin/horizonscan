@@ -196,6 +196,9 @@ judge:
   models: [gemini-4-neon, gemini-4-hydrogen, gemini-4-argon, gemini-3.8-flash]
   thinking_level: high
   max_output_tokens: 8192
+  # A call taking longer than this fails and the claim moves to the next model. Empty answers twice in a row
+  # (the thinking used up the output tokens) also skip a model for the rest of the batch.
+  timeout_seconds: 180
 
 default_feeds:
   arxiv_categories: [cs.AI, cs.CL, cs.LG, cs.MA]
