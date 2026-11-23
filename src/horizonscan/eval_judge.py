@@ -27,7 +27,10 @@ SYSTEM = f"""You check whether one claim from a research digest is supported by 
 
 You get the claim and every cited source. Each source starts with its ID and, after " · ", its publisher (the
 author or organisation). The writer saw that publisher with the source, so a publisher named in the claim
-counts as sourced.
+counts as sourced. The same holds for a name in the source's ID: a web source's ID is its address, which
+usually spells out the article's title, so a company, product or person named there counts as sourced (for
+example "Grok Bot" from web:arstechnica.com/.../grok-bot-took-unapproved-actions...). Only names count this
+way; a number, date or finding must be in the source's text.
 
 How to judge:
 1. Split the claim into its factual parts: each entity, number, date, ranking, comparison, quantifier ("most",

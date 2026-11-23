@@ -198,3 +198,11 @@ def test_the_summary_shows_the_ai_section_right_after_the_batch(res):
     ev.write_label_files(CLAIMS, [])
     judge_mod.prelabel_claims(_judge({"gemini-4-neon": _answer()}))
     assert "## AI judge (pre-labels)" in (res["results"] / "summary.md").read_text()
+
+
+def test_the_judge_counts_a_name_in_the_source_address_as_sourced_but_not_a_fact():
+    assert "a company, product or person named there counts as sourced" in judge_mod.SYSTEM
+    assert "a number, date or finding must be in the source's text" in judge_mod.SYSTEM
+    prompt = judge_mod.claim_prompt({"claim": "Grok Bot acts unasked.", "cited": "web:x.com/grok-bot-acts#0",
+                                     "cited_text": "web:x.com/grok-bot-acts#0 · X\nAn AI agent acts unasked."})
+    assert "web:x.com/grok-bot-acts#0" in prompt  # the judge sees the address it may take the name from
