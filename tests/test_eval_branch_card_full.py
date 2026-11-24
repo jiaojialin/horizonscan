@@ -108,3 +108,43 @@ def test_the_recompute_button_redraws_the_cards_with_the_new_content(res):
     out = page._recompute(tuple(None for _ in page.KINDS))
     cards = dict(zip(page.KINDS, out[3:]))
     assert "[arxiv:54#0]" in str(cards["branches"]) and "click Recompute" not in str(cards["branches"])
+
+
+def _with_parent(res, child_depth=2):
+    parent = _row("p1", child_depth - 1, OUTLINE) | {"parent_id": None}
+    child = _row("c1", child_depth, DRAFT if child_depth == 3 else OUTLINE) | {"parent_id": "p1"}
+    _save(res, [parent, child])
+    ev.write_label_files([], [child, parent])  # the child card comes first
+    return parent, child
+
+
+def test_a_mapping_card_folds_its_parent_outline_content_without_its_label(res):
+    _with_parent(res, 2)
+    page._set_label("branches", "p1", "bad", "SECRET PARENT NOTE")
+    card = str(page._card("branches", "c1"))
+    assert "Parent outline (show)" in card and "open=False" in card and "parent-c1" in card
+    assert card.count("Point 5.4") == 2  # the child's points and, folded, the parent's
+    assert "SECRET PARENT NOTE" not in card and "Your label" not in card
+
+
+def test_a_draft_card_folds_its_parent_mapping_and_an_outline_has_none(res):
+    _with_parent(res, 3)
+    assert "Parent evidence mapping (show)" in str(page._card("branches", "c1"))
+    _with_parent(res, 2)
+    assert "Parent " not in str(page._card("branches", "p1"))  # p1 is an outline here
+
+
+def test_recompute_fills_in_a_missing_parent_id(res):
+    rows = [_row("c1", 2, OUTLINE)]  # content from #55, but saved before parents were kept
+    _save(res, rows)
+    ev.write_label_files([], rows)
+    assert "Parent outline not in these results yet: click Recompute." in str(page._card("branches"))
+    db = res["work"] / "C-fm-abcd1234" / "horizonscan.sqlite"
+    db.parent.mkdir(parents=True)
+    st = Storage(db)
+    st.put(Branch(node_id="c1", parent_id="p0", run_id="r", depth=2, content=OUTLINE, total_score=0.8))
+    st.close()
+    ev.recompute_summary()
+    saved = json.loads((res["results"] / "results.json").read_text())["runs"][0]["branch_rows"][0]
+    assert saved["parent_id"] == "p0"
+    assert "The parent is not among the scored branches." in str(page._card("branches"))

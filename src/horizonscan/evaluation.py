@@ -239,7 +239,8 @@ def collect(config: str, profile: Profile, run: Run, storage: Storage, seconds: 
                         "cited": ";".join(c.chunk_ids), "cited_text": chunk_text.get(c.claim_id, "")}
                        for c in claims],
         "branch_rows": [{"topic": profile.id, "node_id": b.node_id, "depth": b.depth, "critic_total": b.total_score,
-                         "status": b.status, "summary": _branch_summary(b.content), "content": b.content}
+                         "status": b.status, "summary": _branch_summary(b.content), "content": b.content,
+                         "parent_id": b.parent_id}
                         for b in branches
                         if b.total_score is not None],
     }
@@ -375,16 +376,19 @@ def _branch_summary(content: dict[str, Any]) -> str:
 
 
 def fill_branch_content(branch_rows: list[dict]) -> bool:
-    """Give older branch rows (saved with a shortened summary only) their full content, read from the run
-    workspaces the evaluation left in the work folder. Node IDs are new on every run, so a re-run would orphan
-    the labels; this keeps them. Returns True when a row changed."""
-    missing = {r["node_id"]: r for r in branch_rows if not r.get("content")}
+    """Give older branch rows (saved with a shortened summary only, or without their parent) their full content
+    and parent ID, read from the run workspaces the evaluation left in the work folder. Node IDs are new on every
+    run, so a re-run would orphan the labels; this keeps them. Returns True when a row changed."""
+    def incomplete(r: dict) -> bool:
+        return not r.get("content") or "parent_id" not in r
+
+    missing = {r["node_id"]: r for r in branch_rows if incomplete(r)}
     work = paths()["work"]
     if not missing or not work.exists():
         return False
     changed = False
     for db in sorted(work.glob("C-*/horizonscan.sqlite")):
-        pending = [n for n in missing if not missing[n].get("content")]
+        pending = [n for n in missing if incomplete(missing[n])]
         if not pending:
             break
         st = Storage(db)
@@ -392,8 +396,8 @@ def fill_branch_content(branch_rows: list[dict]) -> bool:
             for node_id in pending:
                 b = st.get(Branch, node_id)
                 if b is not None:
-                    missing[node_id]["content"] = b.content
-                    missing[node_id]["summary"] = _branch_summary(b.content)
+                    missing[node_id].update(content=b.content, summary=_branch_summary(b.content),
+                                            parent_id=b.parent_id)
                     changed = True
         finally:
             st.close()
