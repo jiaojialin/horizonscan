@@ -1,6 +1,8 @@
 """Evaluation: Run evaluation, Replay (no keys, no network, no cost), label claims and branches, see results."""
 from __future__ import annotations
 
+import json
+
 import os
 import subprocess
 import sys
@@ -177,6 +179,54 @@ def _step(kind: str, current: str | None, action: str, choice: str | None = None
     return rows[i][key]
 
 
+def _branch_content(node_id: str) -> dict | None:
+    """The branch's full content from results.json (older results may lack it until Recompute fills it in)."""
+    path = _paths()["results"] / "results.json"
+    try:
+        runs = json.loads(path.read_text(encoding="utf-8"))["runs"]
+    except (OSError, ValueError, KeyError):
+        return None
+    return next((b.get("content") for r in runs for b in r.get("branch_rows", []) if b.get("node_id") == node_id),
+                None)
+
+
+def _cites(ids) -> list:
+    ids = [i for i in (ids or []) if i]
+    return [" ", html.Span("[" + "; ".join(ids) + "]", className="muted")] if ids else [
+        " ", html.Span("[no citation]", className="muted")]
+
+
+def _branch_body(r: dict) -> list:
+    """Every section and point of the branch with the chunk IDs each one cites; the draft's summary and bullets."""
+    c = _branch_content(r["node_id"])
+    if not c:
+        return [html.P(r["summary"]),
+                html.P("Cited IDs are not in these results yet: click Recompute to load the full branch.",
+                       className="muted")]
+    out = []
+    if c.get("angle"):
+        out.append(html.P([html.B("Angle: "), c["angle"]]))
+    for sec in c.get("sections", []):
+        out += [html.B(sec.get("heading", "")),
+                html.Ul([html.Li([p.get("text", ""), *_cites(p.get("chunk_ids"))]) for p in sec.get("points", [])])]
+    if c.get("executive_summary"):
+        out += [html.B("Executive summary"),
+                html.Ul([html.Li([x.get("text", ""), *_cites(x.get("chunk_ids"))]) for x in c["executive_summary"]])]
+    if c.get("themes"):
+        out += [html.B("Theme summaries"),
+                html.Ul([html.Li(f"{t.get('theme_id', '')}: {t.get('summary', '')}") for t in c["themes"]])]
+    if c.get("bullets"):
+        out += [html.B("Bullets"),
+                html.Ul([html.Li([b.get("text", ""), *_cites(b.get("chunk_ids"))]) for b in c["bullets"]])]
+    if c.get("technology_map"):
+        out += [html.B("Technology map"),
+                html.Ul([html.Li([f"{t.get('name', '')} ({t.get('kind', '')})", *_cites(t.get("chunk_ids"))])
+                         for t in c["technology_map"]])]
+    if c.get("not_covered"):
+        out += [html.B("Not covered"), html.Ul([html.Li(x) for x in c["not_covered"]])]
+    return out or [html.P(r["summary"])]
+
+
 NODE_KINDS = {1: "outline", 2: "evidence mapping", 3: "draft"}
 
 
@@ -212,7 +262,7 @@ def _card(kind: str, current: str | None = None) -> list:
                               *_cited_sources(r["cited_text"])])]
     else:
         body = [html.Div([html.Span(f"{r['topic']} · depth {r['depth']}: {_node_kind(r['depth'])}", className="chip")]),
-                html.P(r["summary"]),
+                *_branch_body(r),
                 # Hidden until asked for, so the person judges the branch before seeing what the Critic thought.
                 html.Details(className="critic-score", key=f"critic-{r[key]}", open=False, children=[
                     html.Summary("Critic score (show)"),

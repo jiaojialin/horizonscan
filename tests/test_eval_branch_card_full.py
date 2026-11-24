@@ -1,0 +1,88 @@
+"""Branch card: the whole branch with each point's cited chunk IDs, also for results saved before this change."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from horizonscan import evaluation as ev
+from horizonscan.schemas import Branch
+from horizonscan.storage import Storage
+from horizonscan.web.pages import evaluation as page
+
+OUTLINE = {"angle": "By lab", "sections": [
+    {"theme_id": f"t{i}", "heading": f"Heading {i}",
+     "points": [{"text": f"Point {i}.{j}", "chunk_ids": [f"arxiv:{i}{j}#0"]} for j in range(5)]}
+    for i in range(6)], "not_covered": ["Nothing on robotics"]}
+DRAFT = {"no_supported_finding": False, "executive_summary": [{"text": "Summary one.", "chunk_ids": ["a#0"]}],
+         "themes": [{"theme_id": "t0", "summary": "Theme line."}],
+         "bullets": [{"theme_id": "t0", "text": "Bullet one.", "chunk_ids": ["a#0", "b#1"]},
+                     {"theme_id": "t0", "text": "Bullet two.", "chunk_ids": []}],
+         "technology_map": [{"name": "Clover", "kind": "model", "chunk_ids": ["a#0"]}], "not_covered": []}
+
+
+@pytest.fixture
+def res(monkeypatch, tmp_path):
+    p = {"eval": tmp_path, "snapshot": tmp_path / "snap", "replay": tmp_path / "replay",
+         "results": tmp_path / "results", "examples": tmp_path / "examples", "work": tmp_path / "work"}
+    monkeypatch.setattr(ev, "paths", lambda: p)
+    monkeypatch.setattr(page, "_paths", lambda: p)
+    monkeypatch.setattr(page, "_running", lambda: False)
+    monkeypatch.setattr(ev, "get_config", lambda: type("C", (), {"tot": {"critic_threshold": 0.72}})())
+    p["results"].mkdir(parents=True)
+    return p
+
+
+def _row(node_id, depth, content=None):
+    row = {"topic": "fm", "node_id": node_id, "depth": depth, "critic_total": 0.8, "status": "active",
+           "summary": "short summary"}
+    return row | ({"content": content} if content is not None else {})
+
+
+def _save(res, rows):
+    results = {"replay": True, "faults": [], "manifest": {"built_at": "x", "window_start": "2026-10-22",
+                                                          "window_end": "2026-11-21", "topics": {}},
+               "runs": [{"config": "C", "topic": "fm", "run_id": "r", "status": "delivered", "llm_calls": 1,
+                         "tokens": 1, "seconds": 1, "claims": 0, "citations": 0, "valid_citations": 0,
+                         "escalated": False, "triggers": [], "claim_rows": [], "branch_rows": rows}]}
+    (res["results"] / "results.json").write_text(json.dumps(results), encoding="utf-8")
+
+
+def test_the_csv_summary_keeps_every_section_and_point():
+    text = ev._branch_summary(OUTLINE)
+    assert "Heading 5" in text and "Point 5.4" in text  # no longer cut at 4 sections x 3 points or 1500 chars
+    assert "Bullet two." in ev._branch_summary(DRAFT)
+
+
+def test_card_shows_every_point_with_its_cited_ids(res):
+    _save(res, [_row("n1", 1, OUTLINE)])
+    ev.write_label_files([], [_row("n1", 1, OUTLINE)])
+    card = str(page._card("branches"))
+    assert "Angle: " in card and "By lab" in card and "Heading 5" in card and "Point 5.4" in card
+    assert "[arxiv:54#0]" in card and "Nothing on robotics" in card
+
+
+def test_a_draft_shows_summary_bullets_and_a_missing_citation(res):
+    _save(res, [_row("n3", 3, DRAFT)])
+    ev.write_label_files([], [_row("n3", 3, DRAFT)])
+    card = str(page._card("branches"))
+    assert "Summary one." in card and "[a#0; b#1]" in card and "[no citation]" in card and "Clover (model)" in card
+
+
+def test_older_results_point_to_recompute_and_recompute_fills_the_content_keeping_labels(res):
+    _save(res, [_row("n1", 1)])
+    ev.write_label_files([], [_row("n1", 1)])
+    page._set_label("branches", "n1", "bad", "misses #1s")
+    assert "click Recompute" in str(page._card("branches"))
+    db = res["work"] / "C-fm-abcd1234" / "horizonscan.sqlite"
+    db.parent.mkdir(parents=True)
+    st = Storage(db)
+    st.put(Branch(node_id="n1", run_id="r", depth=1, content=OUTLINE, total_score=0.8))
+    st.close()
+    ev.recompute_summary()
+    saved = json.loads((res["results"] / "results.json").read_text())["runs"][0]["branch_rows"][0]
+    assert saved["content"]["angle"] == "By lab" and "Point 5.4" in saved["summary"]
+    card = str(page._card("branches"))
+    assert "[arxiv:54#0]" in card and "click Recompute" not in card
+    row = page._rows("branches_to_label.csv", "node_id")[0]
+    assert (row["label"], row["note"]) == ("bad", "misses #1s") and "content" not in row
