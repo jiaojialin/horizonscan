@@ -366,7 +366,7 @@ def refresh_cited_text(rows: list[dict]) -> bool:
 
 def _branch_summary(content: dict[str, Any]) -> str:
     """The whole branch as one line of text for the CSV: every section and point, the draft's summary and bullets."""
-    parts = []
+    parts = ["No supported finding"] if content.get("no_supported_finding") else []
     for s in content.get("sections", []):
         parts.append(s.get("heading", "") + ": " + "; ".join(p.get("text", "") for p in s.get("points", [])))
     parts += [c.get("text", "") for c in content.get("executive_summary", [])]
@@ -384,9 +384,12 @@ def fill_branch_content(branch_rows: list[dict]) -> bool:
         return False
     changed = False
     for db in sorted(work.glob("C-*/horizonscan.sqlite")):
+        pending = [n for n in missing if not missing[n].get("content")]
+        if not pending:
+            break
         st = Storage(db)
         try:
-            for node_id in [n for n in missing if not missing[n].get("content")]:
+            for node_id in pending:
                 b = st.get(Branch, node_id)
                 if b is not None:
                     missing[node_id]["content"] = b.content

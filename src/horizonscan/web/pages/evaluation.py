@@ -203,7 +203,8 @@ def _branch_body(r: dict) -> list:
         return [html.P(r["summary"]),
                 html.P("Cited IDs are not in these results yet: click Recompute to load the full branch.",
                        className="muted")]
-    out = []
+    out = [html.P(html.B("No supported finding: the draft says no chunk supports any finding."))] \
+        if c.get("no_supported_finding") else []
     if c.get("angle"):
         out.append(html.P([html.B("Angle: "), c["angle"]]))
     for sec in c.get("sections", []):

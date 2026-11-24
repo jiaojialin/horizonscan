@@ -86,3 +86,12 @@ def test_older_results_point_to_recompute_and_recompute_fills_the_content_keepin
     assert "[arxiv:54#0]" in card and "click Recompute" not in card
     row = page._rows("branches_to_label.csv", "node_id")[0]
     assert (row["label"], row["note"]) == ("bad", "misses #1s") and "content" not in row
+
+
+def test_a_draft_that_abstains_says_so(res):
+    empty = {"no_supported_finding": True, "executive_summary": [], "themes": [], "bullets": [],
+             "technology_map": [], "not_covered": []}
+    _save(res, [_row("n3", 3, empty)])
+    ev.write_label_files([], [_row("n3", 3, empty)])
+    assert "No supported finding" in str(page._card("branches"))
+    assert ev._branch_summary(empty) == "No supported finding"
