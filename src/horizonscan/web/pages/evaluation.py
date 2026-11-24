@@ -320,6 +320,16 @@ def _set_label(file: str, row_id: str, value: str, note: str | None = None) -> N
     update_label_row(_paths()["results"] / name, key, row_id, fields)
 
 
+def _recompute(positions) -> tuple:
+    """Recompute, then redraw the summary and both label cards at the item each was on, so new content
+    (such as a branch's cited IDs) shows without a page reload."""
+    from ...evaluation import recompute_summary
+
+    recompute_summary()
+    return (_recompute_msg(), _summary(), no_update,
+            *[_card(k, pos) for k, pos in zip(KINDS, positions)])
+
+
 def _summary_after_label():
     """The results with the new label counted (local files only, no API calls). Not while an evaluation runs."""
     from ...evaluation import refresh_summary
@@ -375,18 +385,17 @@ def _recompute_msg() -> str:
 def register(app):
     @app.callback(Output("ev-msg", "children"), Output("ev-summary", "children"),
                   Output("ev-poll", "interval", allow_duplicate=True),
+                  *[Output(f"ev-card-{k}", "children", allow_duplicate=True) for k in KINDS],
                   Input("ev-run", "n_clicks"), Input("ev-replay", "n_clicks"), Input("ev-recompute", "n_clicks"),
-                  prevent_initial_call=True)
-    def start(*_):
+                  *[State(f"ev-pos-{k}", "data") for k in KINDS], prevent_initial_call=True)
+    def start(_run, _replay, _recompute, *positions):
+        keep = [no_update] * len(KINDS)
         if ctx.triggered_id == "ev-recompute":
-            from ...evaluation import recompute_summary
-
             try:
-                recompute_summary()
-                return _recompute_msg(), _summary(), no_update
+                return _recompute(positions)
             except FileNotFoundError:
-                return "No results to recompute yet.", no_update, no_update
-        return _start(replay=ctx.triggered_id == "ev-replay"), no_update, _poll_ms()  # started: refresh fast
+                return "No results to recompute yet.", no_update, no_update, *keep
+        return _start(replay=ctx.triggered_id == "ev-replay"), no_update, _poll_ms(), *keep  # started: refresh fast
 
     @app.callback(Output("ev-log", "children"), Output("ev-summary", "children", allow_duplicate=True),
                   Output("ev-poll", "interval"), Output("ev-prelabel-log", "children"),
