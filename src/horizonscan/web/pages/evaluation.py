@@ -182,15 +182,17 @@ def _step(kind: str, current: str | None, action: str, choice: str | None = None
 def _branch_row(node_id: str | None) -> dict:
     """The branch's row in results.json, with its full content and parent (older results may lack them until
     Recompute fills them in)."""
+    if not node_id:
+        return {}
     path = _paths()["results"] / "results.json"
     try:
         runs = json.loads(path.read_text(encoding="utf-8"))["runs"]
     except (OSError, ValueError, KeyError):
         return {}
-    return next((b for r in runs for b in r.get("branch_rows", []) if node_id and b.get("node_id") == node_id), {})
+    return next((b for r in runs for b in r.get("branch_rows", []) if b.get("node_id") == node_id), {})
 
 
-def _branch_content(node_id: str) -> dict | None:
+def _branch_content(node_id: str | None) -> dict | None:
     return _branch_row(node_id).get("content")
 
 
