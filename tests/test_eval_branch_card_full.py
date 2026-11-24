@@ -95,3 +95,16 @@ def test_a_draft_that_abstains_says_so(res):
     ev.write_label_files([], [_row("n3", 3, empty)])
     assert "No supported finding" in str(page._card("branches"))
     assert ev._branch_summary(empty) == "No supported finding"
+
+
+def test_the_recompute_button_redraws_the_cards_with_the_new_content(res):
+    _save(res, [_row("n1", 1)])
+    ev.write_label_files([], [_row("n1", 1)])
+    db = res["work"] / "C-fm-abcd1234" / "horizonscan.sqlite"
+    db.parent.mkdir(parents=True)
+    st = Storage(db)
+    st.put(Branch(node_id="n1", run_id="r", depth=1, content=OUTLINE, total_score=0.8))
+    st.close()
+    out = page._recompute(tuple(None for _ in page.KINDS))
+    cards = dict(zip(page.KINDS, out[3:]))
+    assert "[arxiv:54#0]" in str(cards["branches"]) and "click Recompute" not in str(cards["branches"])
