@@ -376,3 +376,6 @@ html body .note-row .note-input { flex: 1; min-width: 0; }
 .ai-suggest pre { margin: 6px 0 0; }
 .critic-score { margin: 4px 0 8px; font-size: .85rem; }
 .critic-score > summary { cursor: pointer; color: var(--muted); }
+.parent-branch { margin: 8px 0; font-size: .9rem; }
+.parent-branch > summary { cursor: pointer; color: var(--muted); }
+.parent-branch .parent-body { border-left: 3px solid var(--line-strong); padding-left: 10px; margin-top: 6px; }

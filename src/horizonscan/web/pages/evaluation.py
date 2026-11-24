@@ -179,15 +179,21 @@ def _step(kind: str, current: str | None, action: str, choice: str | None = None
     return rows[i][key]
 
 
-def _branch_content(node_id: str) -> dict | None:
-    """The branch's full content from results.json (older results may lack it until Recompute fills it in)."""
+def _branch_row(node_id: str | None) -> dict:
+    """The branch's row in results.json, with its full content and parent (older results may lack them until
+    Recompute fills them in)."""
+    if not node_id:
+        return {}
     path = _paths()["results"] / "results.json"
     try:
         runs = json.loads(path.read_text(encoding="utf-8"))["runs"]
     except (OSError, ValueError, KeyError):
-        return None
-    return next((b.get("content") for r in runs for b in r.get("branch_rows", []) if b.get("node_id") == node_id),
-                None)
+        return {}
+    return next((b for r in runs for b in r.get("branch_rows", []) if b.get("node_id") == node_id), {})
+
+
+def _branch_content(node_id: str | None) -> dict | None:
+    return _branch_row(node_id).get("content")
 
 
 def _cites(ids) -> list:
@@ -197,12 +203,34 @@ def _cites(ids) -> list:
 
 
 def _branch_body(r: dict) -> list:
-    """Every section and point of the branch with the chunk IDs each one cites; the draft's summary and bullets."""
-    c = _branch_content(r["node_id"])
+    """The branch in full, then (for a mapping or a draft) its parent's content, folded away."""
+    row = _branch_row(r["node_id"])
+    c = row.get("content")
     if not c:
         return [html.P(r["summary"]),
                 html.P("Cited IDs are not in these results yet: click Recompute to load the full branch.",
                        className="muted")]
+    return _content_view(c) + _parent_view(row)
+
+
+def _parent_view(row: dict) -> list:
+    """The parent outline or mapping, content only: never its label or note, so it informs the structure checks
+    without anchoring the judgment. Folded until asked for."""
+    depth = int(row.get("depth") or 0)
+    if depth < 2:
+        return []
+    title = f"Parent {_node_kind(depth - 1)} (show)"
+    if "parent_id" not in row:
+        return [html.P(f"{title[:-7]} not in these results yet: click Recompute.", className="muted")]
+    parent = _branch_content(row.get("parent_id"))
+    body = _content_view(parent) if parent else [html.P("The parent is not among the scored branches.",
+                                                        className="muted")]
+    return [html.Details(className="parent-branch", key=f"parent-{row['node_id']}", open=False,
+                         children=[html.Summary(title), html.Div(body, className="parent-body")])]
+
+
+def _content_view(c: dict) -> list:
+    """Every section and point with the chunk IDs each one cites; the draft's summary and bullets."""
     out = [html.P(html.B("No supported finding: the draft says no chunk supports any finding."))] \
         if c.get("no_supported_finding") else []
     if c.get("angle"):
@@ -225,7 +253,7 @@ def _branch_body(r: dict) -> list:
                          for t in c["technology_map"]])]
     if c.get("not_covered"):
         out += [html.B("Not covered"), html.Ul([html.Li(x) for x in c["not_covered"]])]
-    return out or [html.P(r["summary"])]
+    return out or [html.P("(empty branch)", className="muted")]
 
 
 NODE_KINDS = {1: "outline", 2: "evidence mapping", 3: "draft"}
