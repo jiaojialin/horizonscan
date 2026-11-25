@@ -133,3 +133,31 @@ def test_a_chunk_neither_store_has_says_so_and_a_non_web_url_is_not_a_link(res):
     _db(res["snapshot"] / "horizonscan.sqlite", chunks=[CHUNK.model_copy(update={"url": "javascript:alert(1)"})],
         items=[ITEM.model_copy(update={"url": "javascript:alert(1)"})])
     assert "href" not in str(page._chunk_panel("arena:text@2026-11-19#5", "fm"))
+
+
+def test_the_topic_is_matched_literally_never_as_a_glob_or_a_path(res):
+    _db(res["work"] / "C-fm-abcd1234" / "horizonscan.sqlite", chunks=[CHUNK.model_copy(update={"text": "fm run"})])
+    _db(res["work"] / "C-fm-agents-abcd1234" / "horizonscan.sqlite",
+        chunks=[CHUNK.model_copy(update={"text": "another topic"})])
+    outside = res["eval"] / "C-x-abcd1234" / "horizonscan.sqlite"  # beside the work folder, not in it
+    _db(outside, chunks=[CHUNK.model_copy(update={"text": "outside"})])
+    assert ev._topic_workspaces("fm") == [res["work"] / "C-fm-abcd1234" / "horizonscan.sqlite"]
+    for bad in ("*", "f*", "fm-agents/../..", "../C-x", None, 3):
+        assert all("C-fm-agents" not in str(p) and p != outside for p in ev._topic_workspaces(bad))
+    assert ev._topic_workspaces("*") == [] and ev._topic_workspaces("../C-x") == []
+    assert ev.chunk_details("arena:text@2026-11-19#5", "*") is None
+
+
+def test_the_newest_workspace_of_a_topic_comes_first(res):
+    import os
+    old, new = (res["work"] / f"C-fm-{s}" / "horizonscan.sqlite" for s in ("00000000", "ffffffff"))
+    _db(old, chunks=[CHUNK.model_copy(update={"text": "old"})])
+    _db(new, chunks=[CHUNK.model_copy(update={"text": "new"})])
+    os.utime(new, (1, 1))  # the "ffff" folder sorts last by name but is made the older one here
+    assert ev.chunk_details("arena:text@2026-11-19#5", "fm")["text"] == "old"
+
+
+def test_a_click_id_with_the_wrong_shape_is_ignored(res, monkeypatch):
+    show = _callbacks()
+    _click(monkeypatch, {"type": "cite", "cid": ["x"], "topic": {"a": 1}, "k": 9})
+    assert show([1], None) == (page.no_update, page.no_update)

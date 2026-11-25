@@ -221,7 +221,7 @@ def _chunk_panel(cid: str, topic: str) -> list:
     if d is None:
         return [html.H3(cid), html.P("This chunk is in neither the topic's run workspace nor the snapshot.",
                                      className="muted")]
-    url = d["url"] if d["url"].startswith(("http://", "https://")) else ""
+    url = d["url"] if (d["url"] or "").startswith(("http://", "https://")) else ""
     meta = [("Title", d["title"]), ("Publisher", d["publisher"] or "(none listed)"), ("Source", d["source"]),
             ("Type", d["source_type"]), ("Section", d["section"]), ("Published", d["published"]),
             ("Item", d["item_id"]), ("URL", html.A(url, href=url, target="_blank", rel="noopener noreferrer")
@@ -483,9 +483,12 @@ def register(app):
         t = ctx.triggered_id
         if t == "ev-chunk-close":
             return {"display": "none"}, no_update
-        if not t or not (ctx.triggered and ctx.triggered[0]["value"]):
+        if not isinstance(t, dict) or not (ctx.triggered and ctx.triggered[0]["value"]):
             return no_update, no_update  # links drawn by a card redraw, not a click
-        return {}, _chunk_panel(t["cid"], t["topic"])
+        cid, topic = t.get("cid"), t.get("topic")
+        if not isinstance(cid, str) or not isinstance(topic, str):
+            return no_update, no_update  # not an ID this page drew
+        return {}, _chunk_panel(cid, topic)
 
     @app.callback(Output({"type": "confirm", "file": MATCH, "id": MATCH}, "disabled"),
                   Input({"type": "choice", "file": MATCH, "id": MATCH}, "value"))
