@@ -148,3 +148,22 @@ def test_recompute_fills_in_a_missing_parent_id(res):
     saved = json.loads((res["results"] / "results.json").read_text())["runs"][0]["branch_rows"][0]
     assert saved["parent_id"] == "p0"
     assert "The parent is not among the scored branches." in str(page._card("branches"))
+
+
+def test_clicking_recompute_runs_the_registered_callback(res, monkeypatch):
+    """The callback itself, not just the helper: its click-count argument once shadowed `_recompute`."""
+    _save(res, [_row("n1", 1, OUTLINE)])
+    ev.write_label_files([], [_row("n1", 1, OUTLINE)])
+    callbacks = {}
+
+    class App:
+        def callback(self, *a, **k):
+            def deco(fn):
+                callbacks[fn.__name__] = fn
+                return fn
+            return deco
+
+    page.register(App())
+    monkeypatch.setattr(page, "ctx", type("Ctx", (), {"triggered_id": "ev-recompute"})())
+    out = callbacks["start"](None, None, 3, *(None for _ in page.KINDS))
+    assert out[0] == page._recompute_msg()
