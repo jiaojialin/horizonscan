@@ -404,6 +404,54 @@ def fill_branch_content(branch_rows: list[dict]) -> bool:
     return changed
 
 
+_RUN_SUFFIX = re.compile(r"[0-9a-f]{8}")  # _fresh_dir names a run workspace <name>-<8 hex>
+
+
+def _topic_workspaces(topic: str | None) -> list[Path]:
+    """The topic's C run workspaces, newest first. The topic is matched literally against folder names, never
+    used as a path or a glob pattern (it comes from the browser), and "C-ai" never matches "C-ai-agents-..."."""
+    work = paths()["work"]
+    if not isinstance(topic, str) or not topic or not work.is_dir():
+        return []
+    prefix = f"C-{topic}-"
+    dbs = [d / "horizonscan.sqlite" for d in work.iterdir()
+           if d.is_dir() and d.name.startswith(prefix) and _RUN_SUFFIX.fullmatch(d.name[len(prefix):])
+           and (d / "horizonscan.sqlite").is_file()]
+    return sorted(dbs, key=lambda db: db.stat().st_mtime, reverse=True)
+
+
+def chunk_details(cid: str, topic: str | None = None) -> dict[str, Any] | None:
+    """A cited chunk in full with its metadata, for the branch card's citation links. It looks in the topic's C run
+    workspace first (it also holds chunks from follow-up searches), then in the frozen snapshot. None if neither
+    has it."""
+    snap = paths()["snapshot"] / "horizonscan.sqlite"
+    dbs = _topic_workspaces(topic) + ([snap] if snap.exists() else [])
+    for db in dbs:
+        st = Storage(db)
+        try:
+            ch = st.get(Chunk, cid)
+            item = st.get(Item, ch.item_id) if ch is not None else None
+        finally:
+            st.close()
+        if ch is None:
+            continue
+        if item is None and db != snap and snap.exists():
+            st = Storage(snap)
+            try:
+                item = st.get(Item, ch.item_id)
+            finally:
+                st.close()
+        published = ch.published_at or (item.published_at if item else None)
+        return {"chunk_id": cid, "text": ch.text or "", "title": ch.title or (item.title if item else "") or "",
+                "publisher": (item.authors[0] if item and item.authors else "") or "",
+                "source": ch.source or (item.source if item else "") or "",
+                "source_type": ch.source_type or (item.source_type if item else "") or "",
+                "section": ch.section or "", "published": published.strftime("%Y-%m-%d") if published else "",
+                "url": ch.url or (item.url if item else "") or "", "item_id": ch.item_id,
+                "found_in": "the snapshot" if db == snap else f"run workspace {db.parent.name}"}
+    return None
+
+
 # ---------------------------------------------------------------- fault tests
 
 

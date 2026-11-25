@@ -1,6 +1,7 @@
 """Evaluation: Run evaluation, Replay (no keys, no network, no cost), label claims and branches, see results."""
 from __future__ import annotations
 
+import itertools
 import json
 
 import os
@@ -196,10 +197,38 @@ def _branch_content(node_id: str | None) -> dict | None:
     return _branch_row(node_id).get("content")
 
 
-def _cites(ids) -> list:
+_cite_seq = itertools.count()  # makes each link's ID unique: one chunk can be cited by several points
+
+
+def _cites(ids, topic: str = "") -> list:
+    """The point's chunk IDs, each a link that opens the chunk's full text and metadata."""
     ids = [i for i in (ids or []) if i]
-    return [" ", html.Span("[" + "; ".join(ids) + "]", className="muted")] if ids else [
-        " ", html.Span("[no citation]", className="muted")]
+    if not ids:
+        return [" ", html.Span("[no citation]", className="muted")]
+    links = []
+    for n, cid in enumerate(ids):
+        links += ["; "] if n else []
+        links.append(html.Button(cid, id={"type": "cite", "cid": cid, "topic": topic or "", "k": next(_cite_seq)},
+                                 className="cite-link", title="Show this chunk's full text"))
+    return [" ", html.Span(["[", *links, "]"], className="muted")]
+
+
+def _chunk_panel(cid: str, topic: str) -> list:
+    """The pop-up's contents: the chunk's metadata, then its full text."""
+    from ...evaluation import chunk_details
+
+    d = chunk_details(cid, topic or None)
+    if d is None:
+        return [html.H3(cid), html.P("This chunk is in neither the topic's run workspace nor the snapshot.",
+                                     className="muted")]
+    url = d["url"] if (d["url"] or "").startswith(("http://", "https://")) else ""
+    meta = [("Title", d["title"]), ("Publisher", d["publisher"] or "(none listed)"), ("Source", d["source"]),
+            ("Type", d["source_type"]), ("Section", d["section"]), ("Published", d["published"]),
+            ("Item", d["item_id"]), ("URL", html.A(url, href=url, target="_blank", rel="noopener noreferrer")
+                                     if url else d["url"]), ("Found in", d["found_in"])]
+    return [html.H3(cid),
+            html.Table(className="chunk-meta", children=[html.Tr([html.Th(k), html.Td(v)]) for k, v in meta if v]),
+            html.Pre(d["text"], className="chunk-text")]
 
 
 def _branch_body(r: dict) -> list:
@@ -210,10 +239,11 @@ def _branch_body(r: dict) -> list:
         return [html.P(r["summary"]),
                 html.P("Cited IDs are not in these results yet: click Recompute to load the full branch.",
                        className="muted")]
-    return _content_view(c) + _parent_view(row)
+    topic = r.get("topic", "")
+    return _content_view(c, topic) + _parent_view(row, topic)
 
 
-def _parent_view(row: dict) -> list:
+def _parent_view(row: dict, topic: str = "") -> list:
     """The parent outline or mapping, content only: never its label or note, so it informs the structure checks
     without anchoring the judgment. Folded until asked for."""
     depth = int(row.get("depth") or 0)
@@ -223,13 +253,13 @@ def _parent_view(row: dict) -> list:
     if "parent_id" not in row:
         return [html.P(f"{title[:-7]} not in these results yet: click Recompute.", className="muted")]
     parent = _branch_content(row.get("parent_id"))
-    body = _content_view(parent) if parent else [html.P("The parent is not among the scored branches.",
+    body = _content_view(parent, topic) if parent else [html.P("The parent is not among the scored branches.",
                                                         className="muted")]
     return [html.Details(className="parent-branch", key=f"parent-{row['node_id']}", open=False,
                          children=[html.Summary(title), html.Div(body, className="parent-body")])]
 
 
-def _content_view(c: dict) -> list:
+def _content_view(c: dict, topic: str = "") -> list:
     """Every section and point with the chunk IDs each one cites; the draft's summary and bullets."""
     out = [html.P(html.B("No supported finding: the draft says no chunk supports any finding."))] \
         if c.get("no_supported_finding") else []
@@ -237,19 +267,19 @@ def _content_view(c: dict) -> list:
         out.append(html.P([html.B("Angle: "), c["angle"]]))
     for sec in c.get("sections", []):
         out += [html.B(sec.get("heading", "")),
-                html.Ul([html.Li([p.get("text", ""), *_cites(p.get("chunk_ids"))]) for p in sec.get("points", [])])]
+                html.Ul([html.Li([p.get("text", ""), *_cites(p.get("chunk_ids"), topic)]) for p in sec.get("points", [])])]
     if c.get("executive_summary"):
         out += [html.B("Executive summary"),
-                html.Ul([html.Li([x.get("text", ""), *_cites(x.get("chunk_ids"))]) for x in c["executive_summary"]])]
+                html.Ul([html.Li([x.get("text", ""), *_cites(x.get("chunk_ids"), topic)]) for x in c["executive_summary"]])]
     if c.get("themes"):
         out += [html.B("Theme summaries"),
                 html.Ul([html.Li(f"{t.get('theme_id', '')}: {t.get('summary', '')}") for t in c["themes"]])]
     if c.get("bullets"):
         out += [html.B("Bullets"),
-                html.Ul([html.Li([b.get("text", ""), *_cites(b.get("chunk_ids"))]) for b in c["bullets"]])]
+                html.Ul([html.Li([b.get("text", ""), *_cites(b.get("chunk_ids"), topic)]) for b in c["bullets"]])]
     if c.get("technology_map"):
         out += [html.B("Technology map"),
-                html.Ul([html.Li([f"{t.get('name', '')} ({t.get('kind', '')})", *_cites(t.get("chunk_ids"))])
+                html.Ul([html.Li([f"{t.get('name', '')} ({t.get('kind', '')})", *_cites(t.get("chunk_ids"), topic)])
                          for t in c["technology_map"]])]
     if c.get("not_covered"):
         out += [html.B("Not covered"), html.Ul([html.Li(x) for x in c["not_covered"]])]
@@ -399,6 +429,12 @@ def layout(_search: str = ""):
                    "mapping (depth 2) or draft (depth 3) from C's Tree-of-Thought. Judge it before looking at its Critic score.",
                    className="muted"),
             html.Div(id="ev-card-branches", children=_card("branches"))]),
+        # The chunk a citation link opens, over the page; hidden until a link is clicked.
+        html.Div(id="ev-chunk", className="chunk-modal", style={"display": "none"}, children=[
+            html.Div(className="chunk-dialog", role="dialog", children=[
+                html.Div(className="row", children=[html.B("Cited chunk"), html.Span(style={"flex": 1}),
+                                                    html.Button("Close", id="ev-chunk-close", className="btn small")]),
+                html.Div(id="ev-chunk-body")])]),
         html.Div(className="card", id="ev-summary", children=_summary()),
     ])
 
@@ -439,6 +475,20 @@ def register(app):
     def prelabel(_n):
         msg = _start_prelabel()
         return msg, _poll_ms()
+
+    @app.callback(Output("ev-chunk", "style"), Output("ev-chunk-body", "children"),
+                  Input({"type": "cite", "cid": ALL, "topic": ALL, "k": ALL}, "n_clicks"),
+                  Input("ev-chunk-close", "n_clicks"), prevent_initial_call=True)
+    def show_chunk(_cites_clicked, _close):
+        t = ctx.triggered_id
+        if t == "ev-chunk-close":
+            return {"display": "none"}, no_update
+        if not isinstance(t, dict) or not (ctx.triggered and ctx.triggered[0]["value"]):
+            return no_update, no_update  # links drawn by a card redraw, not a click
+        cid, topic = t.get("cid"), t.get("topic")
+        if not isinstance(cid, str) or not isinstance(topic, str):
+            return no_update, no_update  # not an ID this page drew
+        return {}, _chunk_panel(cid, topic)
 
     @app.callback(Output({"type": "confirm", "file": MATCH, "id": MATCH}, "disabled"),
                   Input({"type": "choice", "file": MATCH, "id": MATCH}, "value"))

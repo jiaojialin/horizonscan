@@ -39,6 +39,23 @@ def _row(node_id, depth, content=None):
     return row | ({"content": content} if content is not None else {})
 
 
+def _cited(component) -> list[str]:
+    """The chunk IDs of every citation link on a card, in order."""
+    out = []
+
+    def walk(c):
+        if isinstance(c, (list, tuple)):
+            for x in c:
+                walk(x)
+        elif hasattr(c, "children"):
+            cid = getattr(c, "id", None)
+            if isinstance(cid, dict) and cid.get("type") == "cite":
+                out.append(cid["cid"])
+            walk(c.children)
+    walk(component)
+    return out
+
+
 def _save(res, rows):
     results = {"replay": True, "faults": [], "manifest": {"built_at": "x", "window_start": "2026-10-22",
                                                           "window_end": "2026-11-21", "topics": {}},
@@ -57,16 +74,19 @@ def test_the_csv_summary_keeps_every_section_and_point():
 def test_card_shows_every_point_with_its_cited_ids(res):
     _save(res, [_row("n1", 1, OUTLINE)])
     ev.write_label_files([], [_row("n1", 1, OUTLINE)])
-    card = str(page._card("branches"))
+    cards = page._card("branches")
+    card = str(cards)
     assert "Angle: " in card and "By lab" in card and "Heading 5" in card and "Point 5.4" in card
-    assert "[arxiv:54#0]" in card and "Nothing on robotics" in card
+    assert "arxiv:54#0" in _cited(cards) and "Nothing on robotics" in card
 
 
 def test_a_draft_shows_summary_bullets_and_a_missing_citation(res):
     _save(res, [_row("n3", 3, DRAFT)])
     ev.write_label_files([], [_row("n3", 3, DRAFT)])
-    card = str(page._card("branches"))
-    assert "Summary one." in card and "[a#0; b#1]" in card and "[no citation]" in card and "Clover (model)" in card
+    cards = page._card("branches")
+    card = str(cards)
+    assert "Summary one." in card and "[no citation]" in card and "Clover (model)" in card
+    assert _cited(cards)[:3] == ["a#0", "a#0", "b#1"]  # the summary's chunk, then the first bullet's two
 
 
 def test_older_results_point_to_recompute_and_recompute_fills_the_content_keeping_labels(res):
@@ -82,8 +102,8 @@ def test_older_results_point_to_recompute_and_recompute_fills_the_content_keepin
     ev.recompute_summary()
     saved = json.loads((res["results"] / "results.json").read_text())["runs"][0]["branch_rows"][0]
     assert saved["content"]["angle"] == "By lab" and "Point 5.4" in saved["summary"]
-    card = str(page._card("branches"))
-    assert "[arxiv:54#0]" in card and "click Recompute" not in card
+    cards = page._card("branches")
+    assert "arxiv:54#0" in _cited(cards) and "click Recompute" not in str(cards)
     row = page._rows("branches_to_label.csv", "node_id")[0]
     assert (row["label"], row["note"]) == ("bad", "misses #1s") and "content" not in row
 
@@ -107,7 +127,7 @@ def test_the_recompute_button_redraws_the_cards_with_the_new_content(res):
     st.close()
     out = page._recompute(tuple(None for _ in page.KINDS))
     cards = dict(zip(page.KINDS, out[3:]))
-    assert "[arxiv:54#0]" in str(cards["branches"]) and "click Recompute" not in str(cards["branches"])
+    assert "arxiv:54#0" in _cited(cards["branches"]) and "click Recompute" not in str(cards["branches"])
 
 
 def _with_parent(res, child_depth=2):
