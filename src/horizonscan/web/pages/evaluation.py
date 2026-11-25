@@ -416,7 +416,7 @@ def register(app):
                   *[Output(f"ev-card-{k}", "children", allow_duplicate=True) for k in KINDS],
                   Input("ev-run", "n_clicks"), Input("ev-replay", "n_clicks"), Input("ev-recompute", "n_clicks"),
                   *[State(f"ev-pos-{k}", "data") for k in KINDS], prevent_initial_call=True)
-    def start(_run, _replay, _recompute, *positions):
+    def start(_run, _replay, _recompute_clicks, *positions):
         keep = [no_update] * len(KINDS)
         if ctx.triggered_id == "ev-recompute":
             try:
