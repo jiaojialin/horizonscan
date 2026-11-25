@@ -404,6 +404,39 @@ def fill_branch_content(branch_rows: list[dict]) -> bool:
     return changed
 
 
+def chunk_details(cid: str, topic: str | None = None) -> dict[str, Any] | None:
+    """A cited chunk in full with its metadata, for the branch card's citation links. It looks in the topic's C run
+    workspace first (it also holds chunks from follow-up searches), then in the frozen snapshot. None if neither
+    has it."""
+    work, snap = paths()["work"], paths()["snapshot"] / "horizonscan.sqlite"
+    dbs = sorted(work.glob(f"C-{topic}-*/horizonscan.sqlite")) if topic and work.exists() else []
+    dbs += [snap] if snap.exists() else []
+    for db in dbs:
+        st = Storage(db)
+        try:
+            ch = st.get(Chunk, cid)
+            item = st.get(Item, ch.item_id) if ch is not None else None
+        finally:
+            st.close()
+        if ch is None:
+            continue
+        if item is None and db != snap and snap.exists():
+            st = Storage(snap)
+            try:
+                item = st.get(Item, ch.item_id)
+            finally:
+                st.close()
+        published = ch.published_at or (item.published_at if item else None)
+        return {"chunk_id": cid, "text": ch.text, "title": ch.title or (item.title if item else ""),
+                "publisher": item.authors[0] if item and item.authors else "",
+                "source": ch.source or (item.source if item else ""),
+                "source_type": ch.source_type or (item.source_type if item else ""),
+                "section": ch.section, "published": published.strftime("%Y-%m-%d") if published else "",
+                "url": ch.url or (item.url if item else ""), "item_id": ch.item_id,
+                "found_in": "the snapshot" if db == snap else f"run workspace {db.parent.name}"}
+    return None
+
+
 # ---------------------------------------------------------------- fault tests
 
 
