@@ -86,6 +86,7 @@ def test_escape_closes_the_chunk_pop_up_with_its_own_close_button():
     js = (Path(__file__).resolve().parents[1] / "src/horizonscan/web/assets/chunk_escape.js").read_text()
     assert "'Escape'" in js and "ev-chunk-close" in js and ".click()" in js
     assert "display === 'none'" in js  # does nothing while the pop-up is hidden
+    assert "}, true);" in js  # capture phase, so a focused component can't swallow the key first
 
 
 def test_any_topic_opens_the_snapshot_once(res, monkeypatch):

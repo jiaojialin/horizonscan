@@ -3,11 +3,12 @@
 (function () {
   if (window.__hsChunkEscape) { return; }
   window.__hsChunkEscape = true;
+  // Capture phase: runs before any component on the page can stop the key from bubbling up.
   document.addEventListener('keydown', function (event) {
     if (event.key !== 'Escape') { return; }
     var popup = document.getElementById('ev-chunk');
     if (!popup || popup.style.display === 'none') { return; }
     var close = document.getElementById('ev-chunk-close');
     if (close) { close.click(); }
-  });
+  }, true);
 })();
