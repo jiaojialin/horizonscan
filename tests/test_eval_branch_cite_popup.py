@@ -178,6 +178,28 @@ def test_the_pop_up_has_a_copy_button_for_the_full_text(res):
             found.setdefault(type(c).__name__, []).append(c)
             walk(c.children)
     walk(panel)
-    clip, = found["Clipboard"]
+    clip, = [c for c in found["Clipboard"] if getattr(c, "target_id", None)]  # the full-text button; the other copies everything
     text = next(x for x in found["Pre"] if getattr(x, "id", None) == clip.target_id)
     assert isinstance(clip, dcc.Clipboard) and text.children == CHUNK.text  # copies exactly the full text
+
+
+def test_the_copy_everything_button_holds_the_id_metadata_and_full_text(res):
+    _db(res["snapshot"] / "horizonscan.sqlite", chunks=[CHUNK], items=[ITEM])
+    panel = page._chunk_panel("arena:text@2026-11-19#5", "fm")
+    clips = []
+
+    def walk(c):
+        if isinstance(c, (list, tuple)):
+            for x in c:
+                walk(x)
+        elif hasattr(c, "children"):
+            if type(c).__name__ == "Clipboard":
+                clips.append(c)
+            walk(c.children)
+    walk(panel)
+    everything = clips[0]  # the first button, at the top of the pop-up
+    assert everything.children == "Copy metadata and full text"
+    assert everything.content == ("arena:text@2026-11-19#5\nTitle: Arena text leaderboard\nPublisher: LMArena\n"
+                                  "Source: lmarena\nType: leaderboard\nSection: body\nPublished: 2026-11-19\n"
+                                  "Item: arena:text@2026-11-19\nURL: https://lmarena.ai/leaderboard/text\n"
+                                  "Found in: the snapshot\n\nFull text:\n" + CHUNK.text)
