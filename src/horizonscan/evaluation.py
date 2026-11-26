@@ -420,12 +420,12 @@ def _topic_workspaces(topic: str | None) -> list[Path]:
     return sorted(dbs, key=lambda db: db.stat().st_mtime, reverse=True)
 
 
-def chunk_details(cid: str, topic: str | None = None) -> dict[str, Any] | None:
+def chunk_details(cid: str, topic: str | None = None, include_snapshot: bool = True) -> dict[str, Any] | None:
     """A cited chunk in full with its metadata, for the branch card's citation links. It looks in the topic's C run
     workspace first (it also holds chunks from follow-up searches), then in the frozen snapshot. None if neither
-    has it."""
+    has it. include_snapshot=False checks the workspace only."""
     snap = paths()["snapshot"] / "horizonscan.sqlite"
-    dbs = _topic_workspaces(topic) + ([snap] if snap.exists() else [])
+    dbs = _topic_workspaces(topic) + ([snap] if include_snapshot and snap.exists() else [])
     for db in dbs:
         st = Storage(db)
         try:
@@ -466,10 +466,9 @@ def find_chunk(cid: str, topic: str | None = None) -> dict[str, Any] | None:
     if topic:
         return chunk_details(cid, topic)
     for t in eval_topic_ids():
-        if _topic_workspaces(t):
-            d = chunk_details(cid, t)
-            if d is not None and d["found_in"] != "the snapshot":
-                return d
+        d = chunk_details(cid, t, include_snapshot=False)
+        if d is not None:
+            return d
     return chunk_details(cid, None)
 
 

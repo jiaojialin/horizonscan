@@ -86,3 +86,18 @@ def test_escape_closes_the_chunk_pop_up_with_its_own_close_button():
     js = (Path(__file__).resolve().parents[1] / "src/horizonscan/web/assets/chunk_escape.js").read_text()
     assert "'Escape'" in js and "ev-chunk-close" in js and ".click()" in js
     assert "display === 'none'" in js  # does nothing while the pop-up is hidden
+
+
+def test_any_topic_opens_the_snapshot_once(res, monkeypatch):
+    _db(res["snapshot"] / "horizonscan.sqlite", chunks=[CHUNK])
+    _db(res["work"] / "C-alpha-00000000" / "horizonscan.sqlite")
+    _db(res["work"] / "C-beta-11111111" / "horizonscan.sqlite")
+    opened = []
+    real = ev.Storage
+
+    def spy(path):
+        opened.append(path)
+        return real(path)
+    monkeypatch.setattr(ev, "Storage", spy)
+    assert ev.find_chunk("arxiv:1#0")["found_in"] == "the snapshot"
+    assert opened.count(res["snapshot"] / "horizonscan.sqlite") == 1 and len(opened) == 3
