@@ -161,3 +161,23 @@ def test_a_click_id_with_the_wrong_shape_is_ignored(res, monkeypatch):
     show = _callbacks()
     _click(monkeypatch, {"type": "cite", "cid": ["x"], "topic": {"a": 1}, "k": 9})
     assert show([1], None) == (page.no_update, page.no_update)
+
+
+def test_the_pop_up_has_a_copy_button_for_the_full_text(res):
+    from dash import dcc
+
+    _db(res["snapshot"] / "horizonscan.sqlite", chunks=[CHUNK], items=[ITEM])
+    panel = page._chunk_panel("arena:text@2026-11-19#5", "fm")
+    found = {}
+
+    def walk(c):
+        if isinstance(c, (list, tuple)):
+            for x in c:
+                walk(x)
+        elif hasattr(c, "children"):
+            found.setdefault(type(c).__name__, []).append(c)
+            walk(c.children)
+    walk(panel)
+    clip, = found["Clipboard"]
+    text = next(x for x in found["Pre"] if getattr(x, "id", None) == clip.target_id)
+    assert isinstance(clip, dcc.Clipboard) and text.children == CHUNK.text  # copies exactly the full text
