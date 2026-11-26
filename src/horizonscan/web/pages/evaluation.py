@@ -222,11 +222,17 @@ def _chunk_panel(cid: str, topic: str) -> list:
         return [html.H3(cid), html.P("This chunk is in neither the topic's run workspace nor the snapshot.",
                                      className="muted")]
     url = d["url"] if (d["url"] or "").startswith(("http://", "https://")) else ""
-    meta = [("Title", d["title"]), ("Publisher", d["publisher"] or "(none listed)"), ("Source", d["source"]),
-            ("Type", d["source_type"]), ("Section", d["section"]), ("Published", d["published"]),
-            ("Item", d["item_id"]), ("URL", html.A(url, href=url, target="_blank", rel="noopener noreferrer")
-                                     if url else d["url"]), ("Found in", d["found_in"])]
-    return [html.H3(cid),
+    fields = [("Title", d["title"]), ("Publisher", d["publisher"] or "(none listed)"), ("Source", d["source"]),
+              ("Type", d["source_type"]), ("Section", d["section"]), ("Published", d["published"]),
+              ("Item", d["item_id"]), ("URL", d["url"]), ("Found in", d["found_in"])]
+    meta = [(k, html.A(url, href=url, target="_blank", rel="noopener noreferrer") if k == "URL" and url else v)
+            for k, v in fields]
+    everything = "\n".join([cid, *(f"{k}: {v}" for k, v in fields if v), "", "Full text:", d["text"]])
+    return [html.Div(className="row", children=[
+                html.Span(style={"flex": 1}),
+                dcc.Clipboard(content=everything, children="Copy metadata and full text", copied_children="Copied",
+                              title="Copy the chunk ID, its metadata and its full text", className="btn small")]),
+            html.H3(cid),
             html.Table(className="chunk-meta", children=[html.Tr([html.Th(k), html.Td(v)]) for k, v in meta if v]),
             html.Div(className="row", children=[
                 html.B("Full text"), html.Span(style={"flex": 1}),
