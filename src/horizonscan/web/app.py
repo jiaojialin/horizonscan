@@ -1,6 +1,6 @@
 """The local Dash web app: the only interface the user needs. Bound to 127.0.0.1.
 
-Pages: Summary, Profiles, Review, Runs, Evaluation, and Settings at the bottom. The scheduler runs inside
+Pages: Summary, Profiles, Review, Runs, Evaluation, Tools, and Settings at the bottom. The scheduler runs inside
 this process. The user picks profiles, runs and digests from lists and never types an ID.
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ from flask import abort, send_file
 from ..config import load_env
 from ..schemas import Digest, Run
 from ..storage import get_storage
-from .pages import digests, evaluation, profiles, review, runs, setup, welcome
+from .pages import digests, evaluation, profiles, review, runs, setup, tools, welcome
 
 # numpy is imported here, once, before the server starts its request threads. Otherwise the first import can
 # happen lazily in one thread (a dry run, an embedding) while plotly, drawing a chart in another request, finds the
@@ -38,6 +38,7 @@ PAGES = [  # in sidebar order; the last one (Settings) sits at the bottom
     ("/review", "Review", review),
     ("/runs", "Runs", runs),
     ("/evaluation", "Evaluation", evaluation),
+    ("/tools", "Tools", tools),
     ("/settings", "Settings", setup),
 ]
 ALIASES = {"/summary": "/", "/digests": "/", "/setup": "/settings"}  # older links (e.g. in sent emails) still work

@@ -390,7 +390,7 @@ def test_sidebar_order_names_and_old_links():
     """Summary first, Settings last (at the bottom); older /digests and /setup links still open the right page."""
     from horizonscan.web.app import ALIASES, PAGES
 
-    assert [name for _, name, _ in PAGES] == ["Summary", "Topics", "Review", "Runs", "Evaluation", "Settings"]
+    assert [name for _, name, _ in PAGES] == ["Summary", "Topics", "Review", "Runs", "Evaluation", "Tools", "Settings"]
     assert PAGES[0][0] == "/" and PAGES[-1][0] == "/settings"
     assert ALIASES["/digests"] == "/" and ALIASES["/setup"] == "/settings"
 

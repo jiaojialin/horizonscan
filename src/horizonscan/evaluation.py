@@ -420,12 +420,12 @@ def _topic_workspaces(topic: str | None) -> list[Path]:
     return sorted(dbs, key=lambda db: db.stat().st_mtime, reverse=True)
 
 
-def chunk_details(cid: str, topic: str | None = None) -> dict[str, Any] | None:
+def chunk_details(cid: str, topic: str | None = None, include_snapshot: bool = True) -> dict[str, Any] | None:
     """A cited chunk in full with its metadata, for the branch card's citation links. It looks in the topic's C run
     workspace first (it also holds chunks from follow-up searches), then in the frozen snapshot. None if neither
-    has it."""
+    has it. include_snapshot=False checks the workspace only."""
     snap = paths()["snapshot"] / "horizonscan.sqlite"
-    dbs = _topic_workspaces(topic) + ([snap] if snap.exists() else [])
+    dbs = _topic_workspaces(topic) + ([snap] if include_snapshot and snap.exists() else [])
     for db in dbs:
         st = Storage(db)
         try:
@@ -450,6 +450,26 @@ def chunk_details(cid: str, topic: str | None = None) -> dict[str, Any] | None:
                 "url": ch.url or (item.url if item else "") or "", "item_id": ch.item_id,
                 "found_in": "the snapshot" if db == snap else f"run workspace {db.parent.name}"}
     return None
+
+
+def eval_topic_ids() -> list[str]:
+    """The evaluation's topic IDs from eval/topics.yaml, or none if it can't be read."""
+    try:
+        return [t.id for t in load_topics()[0]]
+    except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError):
+        return []
+
+
+def find_chunk(cid: str, topic: str | None = None) -> dict[str, Any] | None:
+    """chunk_details for the Tools page. With a topic, that topic's run workspace, then the snapshot. With none,
+    every evaluation topic's run workspace in turn, then the snapshot."""
+    if topic:
+        return chunk_details(cid, topic)
+    for t in eval_topic_ids():
+        d = chunk_details(cid, t, include_snapshot=False)
+        if d is not None:
+            return d
+    return chunk_details(cid, None)
 
 
 # ---------------------------------------------------------------- fault tests
