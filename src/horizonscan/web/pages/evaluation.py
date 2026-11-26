@@ -217,10 +217,14 @@ def _chunk_panel(cid: str, topic: str) -> list:
     """The pop-up's contents: the chunk's metadata, then its full text."""
     from ...evaluation import chunk_details
 
-    d = chunk_details(cid, topic or None)
+    return chunk_view(cid, chunk_details(cid, topic or None),
+                      "This chunk is in neither the topic's run workspace nor the snapshot.")
+
+
+def chunk_view(cid: str, d: dict | None, missing: str, text_id: str = "ev-chunk-text") -> list:
+    """A chunk's copy buttons, metadata and full text (the pop-up here, and the Tools page's chunk lookup)."""
     if d is None:
-        return [html.H3(cid), html.P("This chunk is in neither the topic's run workspace nor the snapshot.",
-                                     className="muted")]
+        return [html.H3(cid), html.P(missing, className="muted")]
     url = d["url"] if (d["url"] or "").startswith(("http://", "https://")) else ""
     fields = [("Title", d["title"]), ("Publisher", d["publisher"] or "(none listed)"), ("Source", d["source"]),
               ("Type", d["source_type"]), ("Section", d["section"]), ("Published", d["published"]),
@@ -236,9 +240,9 @@ def _chunk_panel(cid: str, topic: str) -> list:
             html.Table(className="chunk-meta", children=[html.Tr([html.Th(k), html.Td(v)]) for k, v in meta if v]),
             html.Div(className="row", children=[
                 html.B("Full text"), html.Span(style={"flex": 1}),
-                dcc.Clipboard(target_id="ev-chunk-text", children="Copy full text", copied_children="Copied",
+                dcc.Clipboard(target_id=text_id, children="Copy full text", copied_children="Copied",
                               title="Copy the chunk's full text to the clipboard", className="btn small")]),
-            html.Pre(d["text"], id="ev-chunk-text", className="chunk-text")]
+            html.Pre(d["text"], id=text_id, className="chunk-text")]
 
 
 def _branch_body(r: dict) -> list:
@@ -439,7 +443,8 @@ def layout(_search: str = ""):
                    "mapping (depth 2) or draft (depth 3) from C's Tree-of-Thought. Judge it before looking at its Critic score.",
                    className="muted"),
             html.Div(id="ev-card-branches", children=_card("branches"))]),
-        # The chunk a citation link opens, over the page; hidden until a link is clicked.
+        # The chunk a citation link opens, over the page; hidden until a link is clicked. Escape closes it too
+        # (assets/chunk_escape.js).
         html.Div(id="ev-chunk", className="chunk-modal", style={"display": "none"}, children=[
             html.Div(className="chunk-dialog", role="dialog", children=[
                 html.Div(className="row", children=[html.B("Cited chunk"), html.Span(style={"flex": 1}),

@@ -452,6 +452,27 @@ def chunk_details(cid: str, topic: str | None = None) -> dict[str, Any] | None:
     return None
 
 
+def eval_topic_ids() -> list[str]:
+    """The evaluation's topic IDs from eval/topics.yaml, or none if it can't be read."""
+    try:
+        return [t.id for t in load_topics()[0]]
+    except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError):
+        return []
+
+
+def find_chunk(cid: str, topic: str | None = None) -> dict[str, Any] | None:
+    """chunk_details for the Tools page. With a topic, that topic's run workspace, then the snapshot. With none,
+    every evaluation topic's run workspace in turn, then the snapshot."""
+    if topic:
+        return chunk_details(cid, topic)
+    for t in eval_topic_ids():
+        if _topic_workspaces(t):
+            d = chunk_details(cid, t)
+            if d is not None and d["found_in"] != "the snapshot":
+                return d
+    return chunk_details(cid, None)
+
+
 # ---------------------------------------------------------------- fault tests
 
 
