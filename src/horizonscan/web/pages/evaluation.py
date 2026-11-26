@@ -228,7 +228,11 @@ def _chunk_panel(cid: str, topic: str) -> list:
                                      if url else d["url"]), ("Found in", d["found_in"])]
     return [html.H3(cid),
             html.Table(className="chunk-meta", children=[html.Tr([html.Th(k), html.Td(v)]) for k, v in meta if v]),
-            html.Pre(d["text"], className="chunk-text")]
+            html.Div(className="row", children=[
+                html.B("Full text"), html.Span(style={"flex": 1}),
+                dcc.Clipboard(target_id="ev-chunk-text", children="Copy full text", copied_children="Copied",
+                              title="Copy the chunk's full text to the clipboard", className="btn small")]),
+            html.Pre(d["text"], id="ev-chunk-text", className="chunk-text")]
 
 
 def _branch_body(r: dict) -> list:
