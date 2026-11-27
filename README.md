@@ -156,6 +156,7 @@ per run in `eval/results/traces/`, and sample digests for each configuration in 
 - Or start the web app and click **Replay** on the Evaluation page: it reruns the recorded evaluation from the
   saved snapshot and the recorded LLM and embedding responses (`eval/replay/`), with **no API keys, no network
   and no cost**. The same thing without a browser: `.venv/bin/python -m horizonscan.cli eval --replay --faults`.
+  A recording over GitHub's 100 MB file limit is committed gzipped (`embeddings.jsonl.gz`); replay reads it as is.
 
 ## Safety
 
