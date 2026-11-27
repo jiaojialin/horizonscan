@@ -1,0 +1,17 @@
+# gitleaks settings for the pre-commit hook. Starts from gitleaks' default rules.
+[extend]
+useDefault = true
+
+# Replay recordings (eval/replay/*.jsonl) store each response under "key": the SHA-256 hash of
+# the request (Recorder.key in src/horizonscan/llm.py), never an API key. The generic-api-key
+# rule mistakes some of those hashes for secrets. This exception applies to that one rule only,
+# and only when the finding is in a replay file AND the flagged value is exactly a 64-character
+# hex hash. Every other rule (Anthropic, Google, OpenAI keys...) still scans the replay files.
+# Keep it on the rule: a global [[allowlists]] entry with `paths` skips the whole file.
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+description = "Replay recordings key each request by its SHA-256 hash, not a secret"
+condition = "AND"
+paths = ['''^eval/replay/[^/]+\.jsonl$''']
+regexes = ['''^[0-9a-f]{64}$''']
