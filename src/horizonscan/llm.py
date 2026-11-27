@@ -13,6 +13,7 @@ Modes:
 """
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import logging
@@ -73,8 +74,18 @@ UNTRUSTED_RULE = (
 # ---------------------------------------------------------------- recorder
 
 
+def gzipped(path: str | Path) -> Path:
+    """The compressed copy of a replay recording: `llm.jsonl` -> `llm.jsonl.gz`."""
+    path = Path(path)
+    return path.with_name(path.name + ".gz")
+
+
 class Recorder:
-    """Append-only JSONL file of request-hash -> response, shared by LLM and embeddings."""
+    """Append-only JSONL file of request-hash -> response, shared by LLM and embeddings.
+
+    Replay also reads a gzipped copy (`<name>.jsonl.gz`) when the plain file is absent, so a
+    recording too big for GitHub can be committed compressed. Recording always writes plain JSONL.
+    """
 
     def __init__(self, path: str | Path, mode: str):
         self.path = Path(path)
@@ -83,14 +94,20 @@ class Recorder:
         self._cache: dict[str, list[Any]] = {}
         self._served: dict[str, int] = {}
         if mode == "replay":
-            if not self.path.exists():
-                raise ReplayMiss(f"no replay recording at {self.path}")
-            for line in self.path.read_text(encoding="utf-8").splitlines():
+            for line in self._read_recording().splitlines():
                 if line.strip():
                     row = json.loads(line)
                     self._cache.setdefault(row["key"], []).append(row["response"])
         elif mode == "record":
             self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _read_recording(self) -> str:
+        if self.path.exists():
+            return self.path.read_text(encoding="utf-8")
+        gz = gzipped(self.path)
+        if gz.exists():
+            return gzip.decompress(gz.read_bytes()).decode("utf-8")
+        raise ReplayMiss(f"no replay recording at {self.path} or {gz.name}")
 
     @staticmethod
     def key(payload: Any) -> str:

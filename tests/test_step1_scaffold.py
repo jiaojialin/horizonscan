@@ -124,6 +124,27 @@ def test_record_then_replay(isolated):
     assert "sk-ant" not in path.read_text()
 
 
+def test_replay_reads_a_gzipped_recording_when_the_plain_one_is_absent(isolated):
+    import gzip
+
+    from fakes import FakeLLM
+
+    path = isolated / "replay.jsonl"
+    a = LLM(mode="record", backend=FakeLLM(), replay_path=path).call("cluster_labeler", "some titles")
+    plain = path.read_bytes()
+    (isolated / "replay.jsonl.gz").write_bytes(gzip.compress(plain))
+    path.unlink()
+    assert LLM(mode="replay", replay_path=path).call("cluster_labeler", "some titles").text == a.text
+    # The plain file, when present, wins over the gzipped copy (it is the newer recording).
+    assert b"Agent memory sharing" in plain
+    path.write_bytes(plain.replace(b"Agent memory sharing", b"Newer label"))
+    assert "Newer label" in LLM(mode="replay", replay_path=path).call("cluster_labeler", "some titles").text
+    path.unlink()
+    (isolated / "replay.jsonl.gz").unlink()
+    with pytest.raises(ReplayMiss, match="replay.jsonl.gz"):
+        LLM(mode="replay", replay_path=path)
+
+
 def test_strict_schema_closes_objects():
     from horizonscan.synthesis.generator import Draft
 

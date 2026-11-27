@@ -93,7 +93,9 @@ def test_evaluation_record_then_replay(isolated, cfg, keys, monkeypatch, tmp_pat
     rec = ev.Recording(False, llm_factory=lambda: LLM(mode="record", backend=FakeLLM(), replay_path=rp / "llm.jsonl"),
                        embed_factory=lambda: Embedder(mode="record", backend=hashing_embed,
                                                       replay_path=rp / "embeddings.jsonl"))
+    (rp / "embeddings.jsonl.gz").write_bytes(b"stale")  # an old compressed recording
     out = ev.run_evaluation(replay=False, rec=rec, source_clients=clients(), topics=["multi-agent-memory"])
+    assert not (rp / "embeddings.jsonl.gz").exists()  # a new recording replaces it
     by = {r["config"]: r for r in out["runs"]}
     assert by["C"]["status"] in ("delivered", "held_for_review")
     assert by["C"]["valid_citations"] == by["C"]["citations"] > 0
@@ -112,7 +114,11 @@ def test_evaluation_record_then_replay(isolated, cfg, keys, monkeypatch, tmp_pat
     assert all(r["cited_text"].strip() for r in to_label if r["config"] == "A")  # A shows the item, or says none
     assert (tmp_path / "examples" / "C" / "multi-agent-memory.md").exists()
 
-    # Replay: no backend at all, same results.
+    # Replay: no backend at all, same results, from gzipped recordings (how big ones are committed).
+    import gzip
+    for f in ("llm.jsonl", "embeddings.jsonl"):
+        (rp / (f + ".gz")).write_bytes(gzip.compress((rp / f).read_bytes()))
+        (rp / f).unlink()
     rep = ev.Recording(True)
     monkeypatch.delenv("ANTHROPIC_API_KEY")
     monkeypatch.delenv("GEMINI_API_KEY")
