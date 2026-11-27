@@ -379,7 +379,10 @@ def critic_kept(row: dict, threshold: float) -> bool:
     """Whether the Critic itself kept a scored branch, as opposed to the beam dropping it later.
 
     Rows from older runs have no prune_reason, so the decision is rebuilt from the Critic's stored
-    verdicts and score, the same rules the ToT controller applies.
+    verdicts and score, the same rules the ToT controller applies. The one rule it can't rebuild is a
+    final draft rejected for citing an unknown chunk (the known IDs aren't stored), so such an old row
+    counts as kept. In the 2026-11-21 evaluation's traces, every labelled branch was "kept" or
+    "contradicts its chunk", so none is affected.
     """
     reason = row.get("prune_reason") or ""
     if reason and not reason.startswith("outside the beam"):
