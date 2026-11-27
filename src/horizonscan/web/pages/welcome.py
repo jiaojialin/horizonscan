@@ -4,6 +4,7 @@ Runs cannot work without ANTHROPIC_API_KEY (every LLM role) and GEMINI_API_KEY (
 them first, one at a time. Each key is checked with a free call that lists models before it is saved: a key the
 provider rejects is not saved; if the check cannot reach the provider (offline, a proxy), the key is saved with a
 note. When both are set the normal app opens, and this page is not shown again unless a key is removed.
+"Just review the evaluation" opens the Evaluation and Tools pages without keys (see REVIEW_PAGES in web/app.py).
 """
 from __future__ import annotations
 
@@ -20,6 +21,8 @@ STEPS = [
      "where_label": "aistudio.google.com → Get API key", "hint": "starts with AIza"},
 ]
 CHECK_TIMEOUT = 15.0  # seconds
+REVIEW_NOTE = ("Review only: no API keys are set. Replay reruns the recorded evaluation with no keys, no network and "
+               "no cost, and the labels and results can be read and checked. Running anything new needs the keys.")
 
 
 def needed() -> bool:
@@ -103,6 +106,9 @@ def layout(_search: str = ""):
         html.P("HorizonScan needs two API keys before it can run. It takes about two minutes; you can add optional "
                "keys and email later in Settings.", className="lede"),
         html.Div(id="wz-steps", className="wz-steps", children=wizard()),
+        html.Div(className="wz-review", children=[
+            html.P("Only here to review the evaluation? Replay and the results need no keys.", className="muted"),
+            dcc.Link("Just review the evaluation", href="/evaluation", id="wz-review", className="btn")]),
     ])
 
 

@@ -168,8 +168,9 @@ per run in `eval/results/traces/`, and sample digests for each configuration in 
   It takes well under a minute and reproduces every run in the summary (status, claims, citation validity, LLM
   calls, tokens) and all five fault tests. The hand labels carry over, so `summary.md` keeps its groundedness and
   Critic figures; only the seconds column changes, since a replay makes no real calls.
-- The web app's **Replay** button (Evaluation page) does the same, but the app asks for the two required keys on
-  first start, so it needs keys saved first. Replay itself never uses them.
+- Or in the browser: start the app, click **Just review the evaluation** under the key setup, then **Replay** on
+  the Evaluation page. Without keys the app opens only the Evaluation and Tools pages (labels, results, chunk
+  lookup); everything else waits for the keys.
 
 ## Safety
 
