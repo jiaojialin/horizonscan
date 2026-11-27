@@ -61,7 +61,7 @@ def _start_prelabel() -> str:
     if _running():
         return "An evaluation is running; start AI pre-label when it finishes."
     if not get_secret("GEMINI_API_KEY"):
-        return "Set the Gemini API key on the Settings page first."
+        return "AI pre-label needs the Gemini API key: add it with Set up keys (bottom of the sidebar)."
     if not (_paths()["results"] / "claims_to_label.csv").exists():
         return "There are no claims to label yet. Run the evaluation first."
     _prelabel_proc = _spawn(["eval", "--prelabel"], PRELABEL_LOG)
@@ -76,7 +76,9 @@ def _start(replay: bool) -> str:
     if _prelabel_running():
         return "AI pre-label is running; start the evaluation when it finishes."
     if not replay and missing_required_keys():
-        return f"Set these keys on the Settings page first: {', '.join(missing_required_keys())}."
+        # Without the required keys this page is open only in review mode, where Settings is not in the sidebar.
+        return (f"Run evaluation needs these keys: {', '.join(missing_required_keys())}. Add them with Set up keys "
+                "(bottom of the sidebar). Replay needs none.")
     if replay and not (_paths()["snapshot"] / "manifest.json").exists():
         return "There is no recorded evaluation to replay yet. Run the evaluation once with keys."
     _proc = _spawn(["eval", "--faults"] + (["--replay"] if replay else []))

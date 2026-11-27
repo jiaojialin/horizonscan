@@ -64,3 +64,30 @@ def test_empty_paste_asks_for_the_key(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     _, msgs = welcome.save_clicked(IDS[0], [1], ["  "], IDS)
     assert "Paste the key first" in str(msgs[0])
+
+
+def test_just_review_opens_only_evaluation_and_tools_without_keys(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert "Just review the evaluation" in str(welcome.layout()) and "'/evaluation'" in str(welcome.layout())
+    for path in ("/evaluation", "/tools"):
+        nav, page = _route(path)
+        text = str(nav)
+        assert "Welcome to HorizonScan" not in str(page) and "Review only" in str(page)
+        assert "Evaluation" in text and "Tools" in text and "Set up keys" in text
+        assert "Summary" not in text and "Settings" not in text and "Runs" not in text  # nothing that needs keys
+    assert "ev-replay" in str(_route("/evaluation")[1])
+    for path in ("/", "/runs", "/settings", "/profiles"):  # everything else still shows the setup
+        assert "Welcome to HorizonScan" in str(_route(path)[1])
+
+
+def test_run_evaluation_without_keys_points_at_set_up_keys(monkeypatch):
+    from horizonscan.web.pages import evaluation
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(evaluation, "_running", lambda: False)
+    monkeypatch.setattr(evaluation, "_prelabel_running", lambda: False)
+    msg = evaluation._start(replay=False)
+    assert "Set up keys" in msg and "Replay needs none" in msg
+    assert "Set up keys" in evaluation._start_prelabel()

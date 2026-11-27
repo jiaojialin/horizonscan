@@ -1,6 +1,7 @@
 """The local Dash web app: the only interface the user needs. Bound to 127.0.0.1.
 
-Pages: Summary, Profiles, Review, Runs, Evaluation, Tools, and Settings at the bottom. The scheduler runs inside
+Pages: Summary, Profiles, Review, Runs, Evaluation, Tools, and Settings at the bottom. Until the two required keys
+are set, the first-run setup replaces every page except Evaluation and Tools (review only). The scheduler runs inside
 this process. The user picks profiles, runs and digests from lists and never types an ID.
 """
 from __future__ import annotations
@@ -42,6 +43,8 @@ PAGES = [  # in sidebar order; the last one (Settings) sits at the bottom
     ("/settings", "Settings", setup),
 ]
 ALIASES = {"/summary": "/", "/digests": "/", "/setup": "/settings"}  # older links (e.g. in sent emails) still work
+# Pages that work without API keys: a reviewer can replay and inspect the committed evaluation from a fresh clone.
+REVIEW_PAGES = ("/evaluation", "/tools")
 
 
 def build_id(app: dash.Dash) -> str:
@@ -73,6 +76,12 @@ def create_app(start_scheduler: bool = True) -> dash.Dash:
         path = ALIASES.get(path or "/", path or "/")
         brand = html.Div(className="brand", children=["HorizonScan", html.Small("research horizon scanning")])
         if welcome.needed():  # first run (or a required key was removed): the setup flow replaces every page
+            if path in REVIEW_PAGES:  # except the review-only pages, reached from the setup's "Just review" link
+                links = [brand, *[dcc.Link(name, href=href, className="active" if path == href else "")
+                                  for href, name, _ in PAGES if href in REVIEW_PAGES],
+                         html.Div(className="nav-bottom", children=[dcc.Link("Set up keys", href="/")])]
+                mod = next(m for href, _, m in PAGES if href == path)
+                return links, [html.Div(className="notice", children=welcome.REVIEW_NOTE), mod.layout(search or "")]
             return [brand], welcome.layout()
         link = lambda href, name: dcc.Link(name, href=href, className="active" if path == href else "")  # noqa: E731
         links = [brand]

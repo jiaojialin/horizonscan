@@ -322,6 +322,7 @@ html body .cadence-days > *, html body .cadence-days input.days { width: 72px; f
 .wz-body p { margin: 0 0 10px; font-size: .85rem; }
 .wz-msg { margin-top: 8px; font-size: .85rem; min-height: 1em; }
 .wz-done { margin-top: 6px; }
+.wz-review { margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--line); }
 
 /* A small segmented choice from RadioItems (className="seg-radio"), e.g. Daily | Weekly | Custom */
 html body .seg-radio { display: inline-flex; gap: 2px; padding: 3px; background: var(--chip); border: 1px solid var(--line);
