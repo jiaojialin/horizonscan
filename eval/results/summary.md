@@ -1,6 +1,6 @@
 # HorizonScan evaluation results
 
-Snapshot built 2026-11-21T05:44:18+00:00 · window 2026-10-22 to 2026-11-21 · mode live (recorded) · generated 2026-11-26 18:36 UTC
+Snapshot built 2026-11-21T05:44:18+00:00 · window 2026-10-22 to 2026-11-21 · mode live (recorded) · generated 2026-11-27 07:45 UTC
 
 ## Snapshot
 
@@ -26,7 +26,9 @@ A against B shows what retrieval adds. B against C shows what Tree-of-Thought, t
 - Branches labelled: 36
 - Mean Critic score, branches labelled good: 0.90 (35)
 - Mean Critic score, branches labelled bad: 0.92 (1)
-- Agreement between Critic pass/prune and the label: 97% (35/36)
+- Agreement between the Critic's keep/reject decision and the label: 94% (34/36)
+
+The Critic rejects a branch that contradicts a chunk, scores below the threshold (0.72) or, as a final draft, cites an unknown chunk. A branch the Critic kept but the beam later dropped counts as kept.
 
 ## Fault tests (full system)
 
