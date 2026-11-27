@@ -122,11 +122,11 @@ box("route", 420, 700, 360, 110, "Review triggers + digest", ["near threshold, d
 box("notify", 860, 700, 270, 110, "Notifier", ["one email per run outcome", "over SMTP"])
 box("feedback", 1230, 700, 300, 110, "Feedback store", ["ratings and noise flags", "preference weights 0.5-1.5"])
 
-box("web", 60, 870, 760, 150, "Web app (Dash, 127.0.0.1)", ["Setup · Profiles · Digests · Review · Runs · Evaluation",
+box("web", 60, 870, 760, 150, "Web app (Dash, 127.0.0.1)", ["Summary · Topics · Review · Runs · Evaluation · Tools · Settings",
                                                             "keys in the OS keychain (or a private file), never shown in full",
                                                             "the user types no commands and no IDs"])
-box("assist", 900, 880, 420, 130, "Profile assistant", ["Claude Sonnet 5.5, one call per reply",
-                                                        "drafts a profile, never saves",
+box("assist", 900, 880, 420, 130, "Topic assistant", ["Claude Sonnet 5.5, one call per reply",
+                                                        "drafts a topic, never saves",
                                                         "sees no harvested text"], "agent")
 box("user", 1400, 880, 360, 130, "User", ["approves the search plan once", "reads digests, rates items,",
                                           "decides held cases"], "store")
