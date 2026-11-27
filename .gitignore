@@ -12,6 +12,9 @@ profiles/MOVED.txt
 *.sqlite-wal
 *.sqlite-shm
 chroma/
+# The frozen evaluation snapshot is committed so a fresh clone can run Replay.
+!eval/snapshot/horizonscan.sqlite
+!eval/snapshot/chroma/
 
 # Python
 .venv/
@@ -24,3 +27,5 @@ dist/
 
 # OS
 .DS_Store
+eval/replay/embeddings.jsonl
+eval/results/.labels.lock
