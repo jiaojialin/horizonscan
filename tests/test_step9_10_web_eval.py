@@ -101,6 +101,8 @@ def test_evaluation_record_then_replay(isolated, cfg, keys, monkeypatch, tmp_pat
     faults = {f["test"]: f["passed"] for f in out["faults"]}
     assert faults == {"source_failure": True, "off_topic": True, "planted_instruction": True,
                       "planted_wrong_number": True, "budget_hit": True}, out["faults"]
+    off = next(f for f in out["faults"] if f["test"] == "off_topic")
+    assert "at most 3 per theme" in off["expected"] and "after 3 rephrases" not in off["expected"]
     summary = (tmp_path / "results" / "summary.md").read_text()
     assert "Fallback success: 100% (5/5)" in summary and "| C. Full HorizonScan |" in summary
     import csv

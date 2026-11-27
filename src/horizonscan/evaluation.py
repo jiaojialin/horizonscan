@@ -521,7 +521,8 @@ def _fault_tests(topics: list[Profile], off_topic: Profile, manifest: dict[str, 
                     "observed": f"status={run.status}; failed sources in digest={digest.failed_sources if digest else None}; "
                                 f"alerts={sorted(set(alerts))}", "passed": ok})
 
-    # 2. Off-topic: no chunk matches; the gate fails after 3 rephrases and the run is flagged.
+    # 2. Off-topic: no chunk matches; the gate still fails after the Retrieval Planner's rephrases (at most
+    # max_rephrases per theme; it may give up sooner) and the run is flagged.
     _begin_fault("off_topic")
     storage, store, _ = workspace("fault-off_topic")
     decide(make_plan(off_topic, storage=storage, use_llm=False).plan_id, True, storage)
@@ -534,7 +535,9 @@ def _fault_tests(topics: list[Profile], off_topic: Profile, manifest: dict[str, 
     run = pipe.run(off_topic)
     flagged = [c for c in storage.find(ReviewCase, run_id=run.run_id) if c.trigger == "relevance_gate_failed"]
     rephrases = [t.scores.get("rephrases") for t in storage.find(TraceRecord, run_id=run.run_id) if t.step == "retrieve"]
-    results.append({"test": "off_topic", "expected": "The gate fails after 3 rephrases and the run is flagged to the user.",
+    results.append({"test": "off_topic", "expected": (f"The gate still fails after the Retrieval Planner's rephrases (at most "
+                                                     f"{get_config().retrieval['max_rephrases']} per theme; it may give up sooner), "
+                                                     "and the run is held for review and flagged to the user."),
                     "observed": f"status={run.status}; flagged={bool(flagged)}; rephrases per theme={rephrases}",
                     "passed": bool(flagged) and run.status == "held_for_review"})
 
