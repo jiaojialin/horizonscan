@@ -699,13 +699,38 @@ def update_label_row(path: Path, key: str, row_id: str, fields: dict[str, str], 
         return True
 
 
+# What identifies a claim or branch when its ID doesn't carry over. IDs are random per run, so a replay,
+# which reproduces the same claims and branches, gives them new IDs. Its labels then follow the content.
+CLAIM_KEY = ("config", "topic", "claim", "cited")
+BRANCH_KEY = ("topic", "depth", "summary")
+
+
+def _kept_labels(old: list[dict], new: list[dict], id_field: str, key: tuple[str, ...]) -> dict[str, dict]:
+    """Label fields from the old file for each new row: by ID, else by identical content (in order)."""
+    fields = lambda r: {f: r.get(f, "") for f in LABEL_FIELDS}  # noqa: E731
+    content = lambda r: tuple(str(r.get(k, "")) for k in key)  # noqa: E731
+    by_id = {r[id_field]: fields(r) for r in old}
+    new_ids = {r[id_field] for r in new}
+    by_content: dict[tuple, list[dict]] = {}
+    for r in old:
+        if r[id_field] not in new_ids:  # rows matched by ID aren't offered to another row
+            by_content.setdefault(content(r), []).append(fields(r))
+    kept = {}
+    for r in new:
+        if r[id_field] in by_id:
+            kept[r[id_field]] = by_id[r[id_field]]
+        elif by_content.get(content(r)):
+            kept[r[id_field]] = by_content[content(r)].pop(0)
+    return kept
+
+
 def write_label_files(rows: list[dict], branch_rows: list[dict]) -> None:
     res = paths()["results"]
     res.mkdir(parents=True, exist_ok=True)
     claims_path, branches_path = res / "claims_to_label.csv", res / "branches_to_label.csv"
     with labels_lock():
-        kept_c = {r["claim_id"]: {f: r[f] for f in LABEL_FIELDS} for r in read_label_rows(claims_path)}
-        kept_b = {r["node_id"]: {f: r[f] for f in LABEL_FIELDS} for r in read_label_rows(branches_path)}
+        kept_c = _kept_labels(read_label_rows(claims_path), rows, "claim_id", CLAIM_KEY)
+        kept_b = _kept_labels(read_label_rows(branches_path), branch_rows, "node_id", BRANCH_KEY)
         # About 10 claims per digest, as the plan's labelling budget. Only claims that cite something: a statement
         # with no citation has no source to check, so it is counted as uncited in the summary instead of labelled.
         # A row past the sample stays when it holds anything (a label, a note, an AI suggestion).
