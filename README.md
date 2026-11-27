@@ -152,11 +152,24 @@ per run in `eval/results/traces/`, and sample digests for each configuration in 
 
 ## Review without running
 
-- Read the sample digests in [`examples/`](examples/) and the trace exports in `eval/results/traces/`.
-- Or start the web app and click **Replay** on the Evaluation page: it reruns the recorded evaluation from the
-  saved snapshot and the recorded LLM and embedding responses (`eval/replay/`), with **no API keys, no network
-  and no cost**. The same thing without a browser: `.venv/bin/python -m horizonscan.cli eval --replay --faults`.
-  A recording over GitHub's 100 MB file limit is committed gzipped (`embeddings.jsonl.gz`); replay reads it as is.
+- Read the results in [`eval/results/summary.md`](eval/results/summary.md), the sample digests in
+  [`examples/`](examples/) and the trace exports in `eval/results/traces/`.
+- Or rerun the whole recorded evaluation yourself, straight from a fresh clone, with **no API keys, no network
+  and no cost**. Everything replay needs is committed: the frozen snapshot (`eval/snapshot/`: the harvested items
+  and chunks, and their vector index) and the recorded LLM and embedding responses (`eval/replay/`; the embedding
+  recording is gzipped to stay under GitHub's 100 MB file limit, and replay reads it as is).
+
+  ```bash
+  git clone <this repo> && cd horizonscan
+  ./start.sh            # or start.command / start.bat: sets up .venv the first time (close the browser tab after)
+  .venv/bin/python -m horizonscan.cli eval --replay --faults
+  ```
+
+  It takes well under a minute and reproduces every run in the summary (status, claims, citation validity, LLM
+  calls, tokens) and all five fault tests. The hand labels carry over, so `summary.md` keeps its groundedness and
+  Critic figures; only the seconds column changes, since a replay makes no real calls.
+- The web app's **Replay** button (Evaluation page) does the same, but the app asks for the two required keys on
+  first start, so it needs keys saved first. Replay itself never uses them.
 
 ## Safety
 
