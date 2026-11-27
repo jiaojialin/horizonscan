@@ -240,7 +240,7 @@ def collect(config: str, profile: Profile, run: Run, storage: Storage, seconds: 
                        for c in claims],
         "branch_rows": [{"topic": profile.id, "node_id": b.node_id, "depth": b.depth, "critic_total": b.total_score,
                          "status": b.status, "summary": _branch_summary(b.content), "content": b.content,
-                         "parent_id": b.parent_id}
+                         "parent_id": b.parent_id, "prune_reason": b.prune_reason}
                         for b in branches
                         if b.total_score is not None],
     }
@@ -373,6 +373,24 @@ def _branch_summary(content: dict[str, Any]) -> str:
     parts += [c.get("text", "") for c in content.get("executive_summary", [])]
     parts += [b.get("text", "") for b in content.get("bullets", [])]
     return " | ".join(x for x in parts if x)
+
+
+def critic_kept(row: dict, threshold: float) -> bool:
+    """Whether the Critic itself kept a scored branch, as opposed to the beam dropping it later.
+
+    Rows from older runs have no prune_reason, so the decision is rebuilt from the Critic's stored
+    verdicts and score, the same rules the ToT controller applies. The one rule it can't rebuild is a
+    final draft rejected for citing an unknown chunk (the known IDs aren't stored), so such an old row
+    counts as kept. In the 2026-11-21 evaluation's traces, every labelled branch was "kept" or
+    "contradicts its chunk", so none is affected.
+    """
+    reason = row.get("prune_reason") or ""
+    if reason and not reason.startswith("outside the beam"):
+        return False
+    verdicts = ((row.get("content") or {}).get("_critic") or {}).get("verdicts") or []
+    if any(v.get("verdict") == "contradicted" for v in verdicts):
+        return False
+    return row.get("critic_total") is not None and row["critic_total"] >= threshold
 
 
 def fill_branch_content(branch_rows: list[dict]) -> bool:
@@ -747,17 +765,21 @@ def summarise(results: dict[str, Any]) -> str:
               "in the snapshot (by ID or URL). Groundedness is the share of hand-labelled cited claims that their "
               "cited source supports; statements that cite nothing are not labelled and are counted as uncited.", ""]
     branches = [b for r in runs if r["config"] == "C" for b in r["branch_rows"]]
-    lab = [(b["critic_total"], blabels[b["node_id"]]) for b in branches if blabels.get(b["node_id"])]
+    thr = float(get_config().tot["critic_threshold"])
+    lab = [(b["critic_total"], blabels[b["node_id"]], critic_kept(b, thr)) for b in branches if blabels.get(b["node_id"])]
     lines += ["## Critic calibration (C only)", ""]
     if lab:
-        thr = float(get_config().tot["critic_threshold"])
-        good = [s for s, lbl in lab if lbl in ("good", "yes", "1", "y")]
-        bad = [s for s, lbl in lab if lbl not in ("good", "yes", "1", "y")]
-        agree = sum((s >= thr) == (lbl in ("good", "yes", "1", "y")) for s, lbl in lab)
+        good = [s for s, lbl, _ in lab if lbl in ("good", "yes", "1", "y")]
+        bad = [s for s, lbl, _ in lab if lbl not in ("good", "yes", "1", "y")]
+        agree = sum(kept == (lbl in ("good", "yes", "1", "y")) for _, lbl, kept in lab)
         lines += [f"- Branches labelled: {len(lab)}",
                   f"- Mean Critic score, branches labelled good: {sum(good) / len(good):.2f} ({len(good)})" if good else "- No good labels",
                   f"- Mean Critic score, branches labelled bad: {sum(bad) / len(bad):.2f} ({len(bad)})" if bad else "- No bad labels",
-                  f"- Agreement between Critic pass/prune and the label: {pct(agree, len(lab))}", ""]
+                  f"- Agreement between the Critic's keep/reject decision and the label: {pct(agree, len(lab))}",
+                  "",
+                  "The Critic rejects a branch that contradicts a chunk, scores below the threshold "
+                  f"({thr:g}) or, as a final draft, cites an unknown chunk. A branch the Critic kept but the beam "
+                  "later dropped counts as kept.", ""]
     else:
         lines += [f"Pending labels: {len(branches)} scored branches are in branches_to_label.csv.", ""]
     if results.get("faults"):
