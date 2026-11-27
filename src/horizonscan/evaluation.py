@@ -34,7 +34,7 @@ from .guardrails.output_checks import CheckReport, check_claim
 from .ingestion.http import SourceError
 from .ingestion.sources import SourceClient
 from .ingestion.worker import Worker
-from .llm import LLM
+from .llm import LLM, gzipped
 from .observability.alerts import FAULT_TEST, fault_test_logging
 from .pipeline import Pipeline
 from .retrieval.search_plan import decide, make_plan
@@ -869,6 +869,7 @@ def run_evaluation(replay: bool = False, snapshot_only: bool = False, topics: li
     if not replay:
         for f in ("llm.jsonl", "embeddings.jsonl"):
             (p["replay"] / f).unlink(missing_ok=True)
+            gzipped(p["replay"] / f).unlink(missing_ok=True)  # else a stale copy outlives the new recording
         rec = Recording(False, rec.llm_factory, rec.embed_factory) if rec.replay else rec
         manifest = build_snapshot(all_topics, rec, source_clients)
         if snapshot_only:
