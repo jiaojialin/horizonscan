@@ -22,7 +22,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import IO, Any, Callable
 
 from pydantic import BaseModel, ValidationError
 
@@ -94,19 +94,20 @@ class Recorder:
         self._cache: dict[str, list[Any]] = {}
         self._served: dict[str, int] = {}
         if mode == "replay":
-            for line in self._read_recording().splitlines():
-                if line.strip():
-                    row = json.loads(line)
-                    self._cache.setdefault(row["key"], []).append(row["response"])
+            with self._open_recording() as fh:  # streamed: the recording can be hundreds of MB
+                for line in fh:
+                    if line.strip():
+                        row = json.loads(line)
+                        self._cache.setdefault(row["key"], []).append(row["response"])
         elif mode == "record":
             self.path.parent.mkdir(parents=True, exist_ok=True)
 
-    def _read_recording(self) -> str:
+    def _open_recording(self) -> IO[str]:
         if self.path.exists():
-            return self.path.read_text(encoding="utf-8")
+            return open(self.path, encoding="utf-8")
         gz = gzipped(self.path)
         if gz.exists():
-            return gzip.decompress(gz.read_bytes()).decode("utf-8")
+            return gzip.open(gz, "rt", encoding="utf-8")
         raise ReplayMiss(f"no replay recording at {self.path} or {gz.name}")
 
     @staticmethod
