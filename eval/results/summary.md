@@ -1,6 +1,6 @@
 # HorizonScan evaluation results
 
-Snapshot built 2026-11-21T05:44:18+00:00 · window 2026-10-22 to 2026-11-21 · mode live (recorded) · generated 2026-11-27 07:45 UTC
+Snapshot built 2026-11-21T05:44:18+00:00 · window 2026-10-22 to 2026-11-21 · mode live (recorded) · generated 2026-11-27 18:09 UTC
 
 ## Snapshot
 
@@ -16,7 +16,7 @@ Snapshot built 2026-11-21T05:44:18+00:00 · window 2026-10-22 to 2026-11-21 · m
 | Configuration | Citation validity | Groundedness (hand label) | Uncited statements | LLM calls / run | Tokens / run | Time / run (s) | Escalation rate | Runs ended |
 |---|---|---|---|---|---|---|---|---|
 | A. Prompt-only baseline | n/a (0) | n/a (0 cited claims) | 8 | 1.0 | 2,551 | 6 | — | delivered 4 |
-| B. RAG, single pass | 100% (77/77) | 98% (39/40) | 0 | 5.8 | 20,861 | 49 | — | delivered 4 |
+| B. RAG, single pass | 100% (77/77) | 95% (38/40) | 0 | 5.8 | 20,861 | 49 | — | delivered 4 |
 | C. Full HorizonScan | 100% (78/78) | 100% (40/40) | 0 | 18.8 | 199,350 | 396 | 25% (1/4) | delivered 4 |
 
 A against B shows what retrieval adds. B against C shows what Tree-of-Thought, the Critic and the guardrails add. Citation validity counts every cited ID; for A, an ID is valid when it matches an item in the snapshot (by ID or URL). Groundedness is the share of hand-labelled cited claims that their cited source supports; statements that cite nothing are not labelled and are counted as uncited.
@@ -74,7 +74,7 @@ Judge models: gemini-4-hydrogen, gemini-4-neon (Gemini, so Claude does not grade
 
 ### B. RAG, single pass
 
-- foundation-models · supported: Five new pre-print technical reports describe compact or efficient models. They cover a mixture-of-experts diffusion lan… — Overgeneralised: "compact or efficient" not supported for Axion (2611.03233, only recipe is compact) or MedGuard (2611.25509, up to 27B); rest backed.
+- foundation-models · not_supported: Five new pre-print technical reports describe compact or efficient models. They cover a mixture-of-experts diffusion lan… — Overgeneralised: "compact or efficient" not supported for Axion (2611.03233, only recipe is compact) or MedGuard (2611.25509, up to 27B); rest backed.
 - foundation-models · supported: On the LMArena text leaderboard published 2026-11-19, Gemini 4 Carbon (High) is now first in most listed categories, inc… — Supported: Carbon first in 9 of 12 listed categories (arena:text@2026-11-19\#0); all 4 named examples match.
 - foundation-models · supported: On the LMArena webdev leaderboard published 2026-11-20, Claude Fable 5.2 (xHigh) is now first overall. On the LMArena vi… — Supported: Fable 5.2 (xHigh) first overall per arena:webdev@2026-11-20\#0; Claude first in chinese/english/humor (three different models) per arena:vision@2026-11-19\#0.
 - foundation-models · supported: The DiffuSpace Technical Team reports that Clover-35B-A3B-Preview is a mixture-of-experts diffusion language model with… — Supported: all figures match arxiv:2611.24636\#0; author name comes from the item's metadata, not the chunk text.
