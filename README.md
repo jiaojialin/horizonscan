@@ -56,6 +56,28 @@ One run, step by step:
 9. **Learn.** Your relevant / not relevant / noise ratings adjust per-feed and per-theme weights
    (bounded 0.5 to 1.5) for the next run.
 
+### How ratings affect the next run
+
+Ratings change **code ranking only**. They never go into an LLM prompt, they don't change which themes are
+picked, and they can't push a theme past the relevance gate.
+
+- **Rate.** On the Summary page, rating a bullet or an item saves a `Feedback` row in SQLite (rating, the
+  item's feed and theme) through `feedback/preferences.py:record()`.
+- **Learn.** At the start of the next run of that topic, `apply_pending()` folds unapplied ratings into
+  `PreferenceWeight` rows, one per feed and one per theme: "relevant" adds 0.1, "not relevant" or "noise"
+  subtracts 0.1, starting at 1.0 and clamped to 0.5–1.5 (`config.yaml` → `feedback`). The run report lists
+  the weights that changed.
+- **Rank.** In Retrieve (`retrieval/planner.py`), each candidate chunk's rank score is its similarity × the
+  section boost × its feed weight × its theme weight; MMR then picks the 5 chunks from that order. The 0.72
+  gate still uses the raw similarity, and the top 3 themes are still chosen by size and growth.
+- **Noise flags.** A feed flagged as noise 3 times is suggested for removal on the Summary page; removing it
+  is a profile change you confirm.
+
+Example: rate a Hacker News bullet "noise" and a Hugging Face bullet "relevant". At the next run the
+`hackernews` weight is 0.9 and `huggingface` is 1.1, so a Hacker News chunk with similarity 0.80 ranks at
+0.72 and a Hugging Face chunk with similarity 0.76 ranks at 0.84, ahead of it. A theme weight carries over
+only when clustering matches the theme to an earlier one; a new theme starts at 1.0.
+
 The full design, its evolution across the course modules and every fixed parameter are in the project plan;
 `config.yaml` holds every threshold and budget.
 
