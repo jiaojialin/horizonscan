@@ -150,7 +150,7 @@ budget.
 Results land in [`eval/results/summary.md`](eval/results/), with the labelled claims as CSV, one trace export
 per run in `eval/results/traces/`, and sample digests for each configuration in [`examples/`](examples/).
 
-## Review without running
+## Review without keys
 
 - Read the results in [`eval/results/summary.md`](eval/results/summary.md), the sample digests in
   [`examples/`](examples/) and the trace exports in `eval/results/traces/`.
@@ -169,8 +169,8 @@ per run in `eval/results/traces/`, and sample digests for each configuration in 
   calls, tokens) and all five fault tests. The hand labels carry over, so `summary.md` keeps its groundedness and
   Critic figures; only the seconds column changes, since a replay makes no real calls.
 - Or in the browser: start the app, click **Just review the evaluation** under the key setup, then **Replay** on
-  the Evaluation page. Without keys the app opens only the Evaluation and Tools pages (labels, results, chunk
-  lookup); everything else waits for the keys.
+  the Evaluation page, which reruns the same recorded evaluation with no keys. Without keys the app opens only
+  the Evaluation and Tools pages (labels, results, chunk lookup); everything else waits for the keys.
 
 ## Safety
 
@@ -230,6 +230,19 @@ are often missed. Preference weights are simple per-feed and per-theme weights, 
 - **Anthropic posts.** The sitemap's `lastmod` is an edit date, so a first run starts from the newest posts on
   the news, research and engineering index pages; later runs diff the sitemap as planned.
 
+## Repository layout
+
+| Path | What is there |
+|---|---|
+| `README.md` | What HorizonScan does, setup, usage of each page, evaluation, safety, changes during implementation |
+| `start.command`, `start.bat`, `start.sh` | Double-click start files that install everything and open the web app |
+| `config.yaml` | Every threshold, budget and model name |
+| `src/horizonscan/` | The package: ingestion, analysis, retrieval, synthesis, guardrails, review, web app, evaluation |
+| `tests/` | 375 offline tests (fake LLM, hashing embedder, saved fixtures) |
+| `eval/` | Evaluation topics, the snapshot, replay recordings and results |
+| `examples/` | Sample digests per configuration |
+| `docs/architecture.png` | The architecture diagram |
+
 ## Repository map
 
 ```
@@ -253,16 +266,16 @@ src/horizonscan/
   guardrails/  review/  feedback/      input and output checks, fallback; triggers and queue; preference weights
   digest/  notify/  observability/     digest renderer; email; traces, alerts, run report
   evaluation.py                        snapshot, configurations A/B/C, fault tests, results
-  web/                                 Dash app and its six pages
+  web/                                 Dash app and its seven pages
 eval/                                  topics, snapshot, replay recordings, results
 examples/                              sample digests per configuration
-tests/                                 offline tests (fake LLM, hashing embedder, saved fixtures)
+tests/                                 375 offline tests (fake LLM, hashing embedder, saved fixtures)
 docs/architecture.png                  the diagram above
 ```
 
 ## Development
 
 ```bash
-.venv/bin/python -m pytest          # offline: no keys, no network
+.venv/bin/python -m pytest          # 375 offline tests: no keys, no network
 .venv/bin/python -m horizonscan.cli check-feeds
 ```
